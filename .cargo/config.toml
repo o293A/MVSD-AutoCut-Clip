@@ -1,0 +1,5 @@
+# Optional: faster binaries for CPUs from about 2015 onwards (AVX2). The result
+# crashes on older CPUs, so it is off by default. Uncomment to enable.
+#
+# [target.'cfg(target_arch = "x86_64")']
+# rustflags = ["-C", "target-cpu=x86-64-v3"]

@@ -1,0 +1,7 @@
+/target
+/reference/*.mp4
+*.part
+/dist
+# working notes, kept on this computer only
+/PLAN.md
+/PROMPT_*.md
