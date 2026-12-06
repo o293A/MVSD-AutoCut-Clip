@@ -6,7 +6,7 @@
 
 **Des montages de kills prêts à publier, à partir d'un dossier de clips.**
 
-Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les temps morts et assemble une vidéo d'environ une minute.
+Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les temps morts et assemble une vidéo à la durée voulue (une minute par défaut, ou « 1 min maximum » pour TikTok).
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 ![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)
@@ -44,7 +44,7 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 ### Montage automatique
 
 - Garde l'action : 2 s avant le premier kill d'un passage, 0,7 s après le dernier. Les longues attentes entre deux kills sont coupées.
-- Tire les clips **au hasard** jusqu'à atteindre environ **1 minute** après coupe. Le clip en cours est toujours terminé.
+- Tire les clips **au hasard** jusqu'à atteindre la **durée choisie** (1 minute par défaut) après coupe. Au choix, le dernier clip est terminé (« à peu près ») ou la vidéo ne dépasse jamais la durée (« strictement inférieur ou égal »).
 - Exporte la vidéo **à la taille des clips d'origine**, avec le son du jeu.
 - **Numérote** les montages (1, 2, 3…) sans jamais revenir en arrière.
 - **Range** les clips utilisés dans un dossier au numéro du montage : ils ne seront pas repris.
@@ -66,10 +66,17 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 
 - Fenêtre sans bordure, **mode sombre et mode clair**.
 - Glisser-déposer du dossier, annulation à tout moment.
+- Thème, dernier dossier, volume de l'application et durée choisie sont retenus d'un lancement à l'autre.
 
 <div align="center">
-<img src="docs/images/fenetre-claire.png" alt="Mode clair, avec un passage coupé en deux aux ciseaux" width="900">
-<br><em>Mode clair : un passage coupé en deux aux ciseaux, chaque morceau rogné séparément.</em>
+<img src="docs/images/fenetre-claire.png" alt="Mode clair avec le mode Vert seul activé" width="900">
+<br><em>Mode clair, avec « Vert seul » activé : seuls les passages verts sont joués.</em>
+<br><br>
+<img src="docs/images/fenetre-audio.png" alt="Fenêtre Audio du montage avec trois clips sélectionnés" width="900">
+<br><em>« Audio du montage » : trois clips sélectionnés, baissés ensemble de 20 %, le dernier est coupé.</em>
+<br><br>
+<img src="docs/images/fenetre-duree.png" alt="Fenêtre Durée du montage" width="900">
+<br><em>« Durée du montage » : saisie libre ou raccourcis, strictement inférieur ou égal, ou à peu près.</em>
 </div>
 
 ## Installation
@@ -85,9 +92,9 @@ Gardez `ffmpeg.exe` et `ffprobe.exe` dans le même dossier que l'application. Au
 ## Utilisation
 
 1. **Choisir un dossier** (ou le déposer sur la fenêtre) : les clips à sa racine sont analysés.
-2. **Vérifier** : la liste montre d'abord les clips du prochain montage, dans l'ordre de passage. « Actualiser » refait un tirage.
-3. **Corriger** au besoin avec le lecteur et la timeline.
-4. **Créer le montage**. S'il y a moins d'une minute disponible, l'application demande confirmation.
+2. **Régler la durée** (bouton « Durée » en haut, 1 minute au plus par défaut), puis **vérifier** : la liste montre d'abord les clips du prochain montage, dans l'ordre de passage. « Actualiser » refait un tirage.
+3. **Corriger** au besoin avec le lecteur et la timeline, et régler le son des clips.
+4. **Créer le montage**. S'il n'y a pas assez de clips pour atteindre la durée, l'application demande confirmation.
 
 Résultat, pour le montage numéro 5 :
 
@@ -172,7 +179,7 @@ cargo run --release -p mvsd-autocut-cli -- export "C:\chemin\vers\mes\clips" -o 
 
 ## Réglages et presets
 
-La fenêtre utilise les réglages par défaut. La ligne de commande permet de les changer, avec trois presets fournis (`pre_roll` / `post_roll` / `max_gap`) : « Comme l'exemple » (2 / 0.7 / 5), « Nerveux » (1.2 / 0.5 / 3) et « Large » (3 / 1.2 / 7). Un preset personnel est un fichier `.toml` ; les clés inconnues, les valeurs hors bornes et les fichiers de plus de 64 Kio sont refusés.
+La fenêtre utilise les réglages par défaut, sauf la durée (bouton « Durée »). La ligne de commande permet de les changer, avec trois presets fournis (`pre_roll` / `post_roll` / `max_gap`) : « Comme l'exemple » (2 / 0.7 / 5), « Nerveux » (1.2 / 0.5 / 3) et « Large » (3 / 1.2 / 7). Un preset personnel est un fichier `.toml` ; les clés inconnues, les valeurs hors bornes et les fichiers de plus de 64 Kio sont refusés.
 
 ```toml
 name = "Mon preset"
@@ -281,7 +288,7 @@ Les choix techniques sont dans [DECISIONS.md](DECISIONS.md), l'historique dans [
 
 - La détection repose sur l'icône de kill du jeu : un changement de l'interface de MVSD peut la perturber.
 - Le son de l'aperçu est calé sur l'image à environ 60 ms près, sans mesure possible à l'oreille dans les tests : un léger décalage peut subsister selon la carte son. Avancer image par image ou chercher dans la timeline est muet.
-- Les réglages ne se changent pas encore dans la fenêtre.
+- Dans la fenêtre, seule la durée se règle ; la détection et la découpe se changent par la ligne de commande.
 - L'encodeur NVIDIA (NVENC) de ffmpeg 9.1 demande un pilote 610.00 ou plus récent ; sinon l'encodage se fait sur le processeur (x264).
 - Le seuil bas (0,68) est proche des scores de l'icône affichée (au-dessus de 0,70). Si un kill est compté deux fois, le baisser.
 - L'ordre `name` est alphabétique : `skill10` passe avant `skill2`.
