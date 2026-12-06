@@ -15,6 +15,14 @@ use crate::params::ClipOrder;
 
 const EXTENSIONS: [&str; 5] = ["mp4", "mov", "mkv", "webm", "avi"];
 
+/// Whether the name of `path` ends like a video the program reads.
+#[must_use]
+pub fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
 /// The video files directly inside `dir`, sorted by name.
 ///
 /// # Errors
@@ -23,11 +31,7 @@ pub fn list_videos(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut videos = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(Error::io(dir))? {
         let path = entry.map_err(Error::io(dir))?.path();
-        let known = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)));
-        if known && path.is_file() {
+        if is_video(&path) && path.is_file() {
             videos.push(path);
         }
     }

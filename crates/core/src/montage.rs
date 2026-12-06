@@ -42,12 +42,32 @@ const FILE_MARGIN: f64 = 0.15;
 /// same `seed` gives the same draw.
 #[must_use]
 pub fn select(clips: &[ClipKills], cut: &CutParams, target: f64, fit: Fit, seed: u64) -> Timeline {
-    let mut order: Vec<usize> = (0..clips.len()).collect();
+    select_in(clips, &draw_order(clips.len(), seed), cut, target, fit)
+}
+
+/// The order `seed` draws for `count` clips.
+#[must_use]
+pub fn draw_order(count: usize, seed: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
     order.sort_by_cached_key(|&i| {
         let mut hasher = DefaultHasher::new();
         (seed, i).hash(&mut hasher);
         hasher.finish()
     });
+    order
+}
+
+/// Like [`select`], but the clips are taken in `order` (indices of `clips`, each
+/// at most once; any other clip is left out) instead of being drawn.
+#[must_use]
+pub fn select_in(
+    clips: &[ClipKills],
+    order: &[usize],
+    cut: &CutParams,
+    target: f64,
+    fit: Fit,
+) -> Timeline {
+    let order: Vec<usize> = order.iter().copied().filter(|&i| i < clips.len()).collect();
     let drawn: Vec<ClipKills> = order.iter().map(|&i| clips[i].clone()).collect();
     let everything = OutputParams {
         mode: OutputMode::All,
@@ -284,6 +304,38 @@ mod tests {
             duration: 100.0,
             kills: kills.to_vec(),
         }
+    }
+
+    #[test]
+    fn clips_given_in_an_order_are_played_in_that_order() {
+        let cut = CutParams {
+            pre_roll: 5.0,
+            post_roll: 5.0,
+            max_gap: 1.0,
+            ..CutParams::default()
+        };
+        let clips = [clip(&[10.0]), clip(&[]), clip(&[10.0]), clip(&[10.0])];
+        let played = |order: &[usize], target| {
+            let timeline = select_in(&clips, order, &cut, target, Fit::Around);
+            timeline
+                .videos
+                .first()
+                .map_or_else(Vec::new, |v| v.segments.iter().map(|s| s.clip).collect())
+        };
+        assert_eq!(played(&[3, 1, 0, 2], 1000.0), [3, 0, 2]);
+        assert_eq!(played(&[2, 3, 0, 1], 1000.0), [2, 3, 0]);
+        // The target stops the list where it is reached; the rest waits.
+        assert_eq!(played(&[2, 3, 0], 10.0), [2]);
+        // A clip that is not in the order is left out, and bad indices are ignored.
+        assert_eq!(played(&[0, 9], 1000.0), [0]);
+        // The same seed gives the same draw as before.
+        let drawn = draw_order(4, 7);
+        let mut sorted = drawn.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1, 2, 3]);
+        let by_seed = select(&clips, &cut, 1000.0, Fit::Around, 7);
+        let by_order = select_in(&clips, &drawn, &cut, 1000.0, Fit::Around);
+        assert_eq!(by_seed.videos[0].segments, by_order.videos[0].segments);
     }
 
     #[test]

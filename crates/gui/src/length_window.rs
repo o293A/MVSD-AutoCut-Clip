@@ -77,16 +77,27 @@ impl LengthWindow {
             .default_pos([420.0, 110.0])
             .show(ctx, |ui| {
                 ui.add_enabled_ui(editable, |ui| {
-                    changed = self.body(ui, session);
+                    let (mut length, mut fit) = (session.target(), session.fit);
+                    let planned = session.scan.as_ref().map(crate::session::Scan::duration);
+                    if self.body(ui, (&mut length, &mut fit), planned) {
+                        session.set_length(length, fit);
+                        changed = true;
+                    }
                 });
             });
         self.open = open;
         changed
     }
 
-    fn body(&mut self, ui: &mut Ui, session: &mut Session) -> bool {
-        let mut length = session.target();
-        let mut fit = session.fit;
+    /// The choices, for `length` and `fit` as they are; true if one was changed.
+    /// `planned` is the length of the montage it makes, when there is one.
+    pub fn body(
+        &mut self,
+        ui: &mut Ui,
+        (length, fit): (&mut f64, &mut Fit),
+        planned: Option<f64>,
+    ) -> bool {
+        let (before, rule_before) = (*length, *fit);
         ui.label(RichText::new("Saisie").font(font(12.5)));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.unit, Unit::Full, "Heures, minutes, secondes");
@@ -94,7 +105,7 @@ impl LengthWindow {
             ui.selectable_value(&mut self.unit, Unit::Seconds, "Secondes seulement");
         });
         ui.add_space(6.0);
-        let (mut h, mut m, mut s) = split(length);
+        let (mut h, mut m, mut s) = split(*length);
         // What each way of typing shows of the length, to tell what was touched.
         match self.unit {
             Unit::Full => {}
@@ -117,53 +128,46 @@ impl LengthWindow {
         });
         let typed = join(self.unit, (h, m, s));
         if (typed - shown).abs() > 1e-9 {
-            length = typed;
+            *length = typed;
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             for (label, seconds) in QUICK {
                 if ui.button(label).clicked() {
-                    length = seconds;
+                    *length = seconds;
                 }
             }
         });
         ui.add_space(8.0);
         ui.radio_value(
-            &mut fit,
+            fit,
             Fit::AtMost,
             "Strictement inférieur ou égal : jamais plus long",
         );
         ui.radio_value(
-            &mut fit,
+            fit,
             Fit::Around,
             "À peu près : le dernier clip peut dépasser",
         );
         ui.add_space(6.0);
-        let planned = session
-            .scan
-            .as_ref()
-            .map_or(0.0, crate::session::Scan::duration);
-        let rule = if fit == Fit::AtMost {
+        let rule = if *fit == Fit::AtMost {
             "au plus"
         } else {
             "environ"
         };
-        ui.label(
-            RichText::new(format!(
-                "Demandé : {} ({rule}). Montage prévu : {}.",
-                say(length.clamp(MIN_TARGET, MAX_TARGET)),
+        let asked = say((*length).clamp(MIN_TARGET, MAX_TARGET));
+        let text = match planned {
+            Some(planned) => format!(
+                "Demandé : {asked} ({rule}). Montage prévu : {}.",
                 say(planned)
-            ))
-            .font(font(12.5)),
-        );
+            ),
+            None => format!("Demandé : {asked} ({rule})."),
+        };
+        ui.label(RichText::new(text).font(font(12.5)));
         ui.label(
             RichText::new("Pour TikTok : 1 min, strictement inférieur ou égal.").font(font(12.0)),
         );
-        let changed = (length - session.target()).abs() > 1e-9 || fit != session.fit;
-        if changed {
-            session.set_length(length, fit);
-        }
-        changed
+        (*length - before).abs() > 1e-9 || *fit != rule_before
     }
 }
 

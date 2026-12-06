@@ -15,7 +15,7 @@ use mvsd_autocut_core::cancel::CancelToken;
 use mvsd_autocut_core::detect::Detector;
 use mvsd_autocut_core::edits::Edits;
 use mvsd_autocut_core::ffmpeg::Tools;
-use mvsd_autocut_core::library::{Event, analyze_all, compare_clips, list_videos};
+use mvsd_autocut_core::library::{Event, analyze_all, compare_clips, is_video, list_videos};
 use mvsd_autocut_core::model::{ClipInfo, ScoreCurve, Timeline, VideoPlan};
 use mvsd_autocut_core::montage::{self, Fit, Job, Montage};
 use mvsd_autocut_core::params::PerfParams;
@@ -38,8 +38,9 @@ pub struct Scan {
     /// Kills found in each clip, and the corrections made to them.
     pub detected: Vec<Vec<f64>>,
     pub edits: Vec<Edits>,
-    /// What the random choice of this analysis started from.
-    draw: u64,
+    /// The order the clips are taken in: drawn at random, or as listed; the
+    /// user can change it.
+    order: Vec<usize>,
     pub failures: Vec<(PathBuf, String)>,
     pub timeline: Timeline,
 }
@@ -51,7 +52,7 @@ impl Scan {
     }
 
     /// Plans the montage again, with the same random order.
-    fn replan(&mut self, preset: &Preset, fit: Fit) {
+    pub fn replan(&mut self, preset: &Preset, fit: Fit) {
         let kills: Vec<ClipKills> = self
             .clips
             .iter()
@@ -60,7 +61,7 @@ impl Scan {
             .map(|((clip, detected), edits)| edits.apply(clip.media.duration, detected))
             .collect();
         let target = preset.output.target_duration;
-        self.timeline = montage::select(&kills, &preset.cut, target, fit, self.draw);
+        self.timeline = montage::select_in(&kills, &self.order, &preset.cut, target, fit);
     }
 
     /// Length of the planned montage, in seconds.
@@ -71,7 +72,8 @@ impl Scan {
             .map_or(0.0, VideoPlan::duration)
     }
 
-    /// Clip indices as listed: those of the montage first, in playing order.
+    /// Clip indices as listed: those of the montage first, in playing order, then
+    /// the others in the order they would be taken.
     pub fn listing(&self) -> Vec<usize> {
         let mut order: Vec<usize> = self
             .timeline
@@ -80,7 +82,7 @@ impl Scan {
             .flat_map(|v| v.segments.iter().map(|s| s.clip))
             .collect();
         order.dedup();
-        order.extend((0..self.clips.len()).filter(|&i| !self.used(i)));
+        order.extend(self.order.iter().copied().filter(|&i| !self.used(i)));
         order
     }
 
@@ -91,6 +93,54 @@ impl Scan {
             .iter()
             .any(|v| v.segments.iter().any(|s| s.clip == index))
     }
+}
+
+/// Where the clips of a project come from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// The clips at the root of a folder, drawn at random.
+    Folder(PathBuf),
+    /// Clips chosen one by one, in the order given.
+    List(Vec<PathBuf>),
+}
+
+/// The files that can make a list: those that exist, once each, with names that
+/// differ (they are filed away together), and not montages already made.
+///
+/// # Errors
+/// Returns what is wrong, in French, if no file is left or two share a name.
+pub fn check_list(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for file in files {
+        let in_output = file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case(montage::OUTPUT_FOLDER));
+        if !file.is_file() || !is_video(&file) || in_output {
+            continue;
+        }
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match names.iter().position(|n| *n == name) {
+            Some(at) if kept[at] == file => {}
+            Some(_) => {
+                return Err(format!(
+                    "Deux clips s'appellent « {name} » : ils ne peuvent pas être rangés ensemble."
+                ));
+            }
+            None => {
+                names.push(name);
+                kept.push(file);
+            }
+        }
+    }
+    if kept.is_empty() {
+        return Err("Aucun clip utilisable dans cette sélection.".to_owned());
+    }
+    Ok(kept)
 }
 
 enum Message {
@@ -134,7 +184,11 @@ pub struct Session {
     pub preset: Preset,
     /// How the length of the montage relates to its target.
     pub fit: Fit,
+    /// Where the montages and the filed clips go: the folder of the clips, or
+    /// that of the first clip of the list.
     pub folder: Option<PathBuf>,
+    /// The clips chosen one by one, in their order; none when drawn from a folder.
+    pub list: Option<Vec<PathBuf>>,
     pub scan: Option<Scan>,
     pub notice: Option<Notice>,
     /// The number the next montage will get, as last read.
@@ -163,6 +217,7 @@ impl Session {
             },
             fit: Fit::default(),
             folder: None,
+            list: None,
             scan: None,
             notice: None,
             task: None,
@@ -182,14 +237,53 @@ impl Session {
         }
     }
 
+    /// Starts a project: `fit` and `seconds` set the length asked for, then the
+    /// clips are analysed. False if a montage is being made.
+    pub fn begin(&mut self, source: Source, (seconds, fit): (f64, Fit), wake: &Wake) -> bool {
+        if self.is_exporting() {
+            return false;
+        }
+        self.preset.output.target_duration = seconds.clamp(MIN_TARGET, MAX_TARGET);
+        self.fit = fit;
+        match source {
+            Source::Folder(folder) => self.open(folder, wake),
+            Source::List(files) => self.open_list(files, wake),
+        }
+        true
+    }
+
+    fn is_exporting(&self) -> bool {
+        self.working().is_some_and(|(w, _)| w == Work::Exporting)
+    }
+
     /// Opens a folder and analyses the clips at its root.
     pub fn open(&mut self, folder: PathBuf, wake: &Wake) {
-        if self.working().is_some_and(|(w, _)| w == Work::Exporting) {
+        if self.is_exporting() {
             return;
         }
         self.notice = None;
+        self.list = None;
         self.folder = Some(folder);
         self.rescan(wake);
+    }
+
+    /// Opens clips chosen one by one; they are taken in the order given.
+    pub fn open_list(&mut self, files: Vec<PathBuf>, wake: &Wake) {
+        if self.is_exporting() {
+            return;
+        }
+        self.notice = None;
+        match check_list(files) {
+            Ok(files) => {
+                self.folder = files
+                    .first()
+                    .and_then(|f| f.parent())
+                    .map(Path::to_path_buf);
+                self.list = Some(files);
+                self.rescan(wake);
+            }
+            Err(error) => self.fail(error),
+        }
     }
 
     pub fn rescan(&mut self, wake: &Wake) {
@@ -200,10 +294,51 @@ impl Session {
         self.undo.clear();
         self.redo.clear();
         self.number = next_number(&self.dirs);
+        // Clips already filed away are no longer in the list.
+        if let Some(list) = &mut self.list {
+            list.retain(|f| f.is_file());
+        }
+        let source = match &self.list {
+            Some(files) => Source::List(files.clone()),
+            None => Source::Folder(folder.clone()),
+        };
         let (dirs, preset, fit) = (self.dirs.clone(), self.preset.clone(), self.fit);
         self.start(Work::Scanning, wake, move |send, cancel, wake| {
-            Message::Scanned(scan(&folder, &dirs, (&preset, fit), cancel, send, wake))
+            Message::Scanned(scan(&source, &dirs, (&preset, fit), cancel, send, wake))
         });
+    }
+
+    /// Moves the clip at row `from` of the listing to row `to`, and plans again.
+    /// The order is kept for the clips of a list.
+    pub fn move_clip(&mut self, from: usize, to: usize) {
+        if self.task.is_some() {
+            return;
+        }
+        let Some(scan) = &mut self.scan else { return };
+        let mut rows = scan.listing();
+        if from >= rows.len() || to >= rows.len() || from == to {
+            return;
+        }
+        let clip = rows.remove(from);
+        rows.insert(to, clip);
+        scan.order = rows;
+        scan.replan(&self.preset, self.fit);
+        self.notice = None;
+        if let Some(list) = &mut self.list {
+            let mut moved: Vec<PathBuf> = scan
+                .order
+                .iter()
+                .map(|&i| scan.clips[i].path.clone())
+                .collect();
+            // Files that could not be read keep their place at the end.
+            let unread: Vec<PathBuf> = list
+                .iter()
+                .filter(|f| !moved.contains(f))
+                .cloned()
+                .collect();
+            moved.extend(unread);
+            *list = moved;
+        }
     }
 
     /// Makes the planned montage and files its clips away.
@@ -449,7 +584,7 @@ fn report(montage: &Montage) -> Notice {
 }
 
 fn scan(
-    folder: &Path,
+    source: &Source,
     dirs: &AppDirs,
     (preset, fit): (&Preset, Fit),
     cancel: &CancelToken,
@@ -457,19 +592,24 @@ fn scan(
     wake: &Wake,
 ) -> Result<Scan, String> {
     let text = |e: mvsd_autocut_core::Error| e.to_string();
-    // Its videos are montages already: taking them again would file them away.
-    if folder
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case(montage::OUTPUT_FOLDER))
-    {
-        return Err(format!(
-            "« {} » contient les montages : choisissez le dossier des clips.",
-            montage::OUTPUT_FOLDER
-        ));
-    }
     let tools = Tools::locate(None).map_err(text)?;
-    // Only the root of the folder: filed away clips are never taken again.
-    let paths = list_videos(folder).map_err(text)?;
+    let paths = match source {
+        Source::Folder(folder) => {
+            // Its videos are montages already: taking them again would file them away.
+            if folder
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(montage::OUTPUT_FOLDER))
+            {
+                return Err(format!(
+                    "« {} » contient les montages : choisissez le dossier des clips.",
+                    montage::OUTPUT_FOLDER
+                ));
+            }
+            // Only the root of the folder: filed away clips are never taken again.
+            list_videos(folder).map_err(text)?
+        }
+        Source::List(files) => files.clone(),
+    };
     let hwaccel = PerfParams::default().hwaccel;
     let detector = Detector::new(tools.clone(), preset.detect.clone(), hwaccel).map_err(text)?;
     let cache = Cache::new(&dirs.cache);
@@ -500,14 +640,17 @@ fn scan(
             Err(error) => failures.push((path, error.to_string())),
         }
     }
-    found.sort_by(|a, b| compare_clips(&a.0, &b.0, preset.cut.order));
+    // A list keeps the order it was given in.
+    let drawn = matches!(source, Source::Folder(_));
+    if drawn {
+        found.sort_by(|a, b| compare_clips(&a.0, &b.0, preset.cut.order));
+    }
     let mut scan = Scan {
         clips: Vec::new(),
         curves: Vec::new(),
         detected: Vec::new(),
         edits: Vec::new(),
-        // A new draw at every analysis.
-        draw: RandomState::new().hash_one(folder),
+        order: Vec::new(),
         failures,
         timeline: Timeline::default(),
     };
@@ -524,6 +667,13 @@ fn scan(
             Err(error) => scan.failures.push((clip.path, french(&error))),
         }
     }
+    // A new draw at every analysis; a list is taken as it comes.
+    scan.order = if drawn {
+        let shuffle = RandomState::new().hash_one(0_u8);
+        montage::draw_order(scan.clips.len(), shuffle)
+    } else {
+        (0..scan.clips.len()).collect()
+    };
     scan.replan(preset, fit);
     Ok(scan)
 }
@@ -540,6 +690,99 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             session.receive(wake);
         }
+    }
+
+    #[test]
+    fn a_list_keeps_existing_distinct_videos_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |sub: &str, name: &str| {
+            let folder = dir.path().join(sub);
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(name);
+            std::fs::write(&path, "x").unwrap();
+            path
+        };
+        let (a, b) = (make("one", "a.mp4"), make("one", "B.MKV"));
+        let (note, done) = (
+            make("one", "notes.txt"),
+            make(montage::OUTPUT_FOLDER, "1.mp4"),
+        );
+        let gone = dir.path().join("one").join("gone.mp4");
+        let kept = check_list(vec![b.clone(), note, a.clone(), done, gone, b.clone()]).unwrap();
+        // Order as given, once each, nothing that is not a clip to cut.
+        assert_eq!(kept, [b, a.clone()]);
+        let twin = make("two", "A.mp4");
+        assert!(
+            check_list(vec![a, twin])
+                .unwrap_err()
+                .contains("s'appellent")
+        );
+        assert!(check_list(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn rows_can_be_moved_and_a_list_remembers_its_order() {
+        use mvsd_autocut_core::model::MediaInfo;
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(AppDirs {
+            config: dir.path().join("config"),
+            cache: dir.path().join("cache"),
+        });
+        let clip = |name: &str| ClipInfo {
+            path: dir.path().join(name),
+            media: MediaInfo {
+                duration: 100.0,
+                fps: 30.0,
+                width: 16,
+                height: 9,
+                rotation: 0,
+                has_audio: false,
+            },
+            created: std::time::SystemTime::UNIX_EPOCH,
+            volume: 1.0,
+        };
+        let clips = vec![clip("a.mp4"), clip("b.mp4"), clip("c.mp4"), clip("d.mp4")];
+        session.preset.output.target_duration = 20.0;
+        session.fit = Fit::Around;
+        session.list = Some(clips.iter().map(|c| c.path.clone()).collect());
+        let mut scan = Scan {
+            detected: vec![vec![10.0]; 4],
+            edits: vec![Edits::default(); 4],
+            curves: vec![
+                ScoreCurve {
+                    scan_fps: 10,
+                    scores: Vec::new()
+                };
+                4
+            ],
+            order: vec![0, 1, 2, 3],
+            failures: Vec::new(),
+            timeline: Timeline::default(),
+            clips,
+        };
+        scan.replan(&session.preset, session.fit);
+        let used = |s: &Scan| (0..4).filter(|&i| s.used(i)).count();
+        session.scan = Some(scan);
+        let rows = |s: &Session| s.scan.as_ref().unwrap().listing();
+        assert_eq!(rows(&session)[0], 0);
+        let before = used(session.scan.as_ref().unwrap());
+        // The last clip goes first: it is now the first played, and the list follows.
+        session.move_clip(3, 0);
+        assert_eq!(rows(&session), [3, 0, 1, 2]);
+        assert!(session.scan.as_ref().unwrap().used(3));
+        assert_eq!(used(session.scan.as_ref().unwrap()), before);
+        let names: Vec<_> = session
+            .list
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["d.mp4", "a.mp4", "b.mp4", "c.mp4"]);
+        // Out of range or in place: nothing moves.
+        session.move_clip(9, 0);
+        session.move_clip(1, 1);
+        assert_eq!(rows(&session), [3, 0, 1, 2]);
     }
 
     /// The whole path of the window, on a copy of the reference video.

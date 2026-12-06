@@ -1,6 +1,18 @@
 # Changelog
 
-## Non publié
+## 0.3.0
+
+### Nouveau projet : page d'accueil, liste de clips, ordre
+
+- Au lancement (sans projet gardé), une page d'accueil propose deux façons de choisir les clips : tirés au hasard dans un dossier, ou liste de clips choisis dans l'explorateur. Une seconde page demande la durée (mêmes choix que le bouton « Durée »), puis « Terminer » lance le projet.
+- Le projet en cours est gardé (`window.txt`, et `project.txt` pour une liste) et repris au lancement suivant. « Nouveau projet » remplace « Choisir un dossier ».
+- Le bouton « Durée » de la fenêtre n'existe plus qu'avec des clips tirés au hasard ; la demande de confirmation « seulement X sur Y » aussi.
+- Liste : les clips sont pris dans l'ordre de la liste, jusqu'à la durée choisie ; la vidéo et le dossier du montage vont dans le dossier du premier clip. Deux clips de même nom, les fichiers qui ne sont pas des vidéos et ceux du dossier « sortie » sont refusés.
+- Les clips de la liste de gauche se glissent vers le haut ou vers le bas pour choisir l'ordre (défilement automatique au bord). Le montage suit l'ordre de la liste, avec un tirage au hasard comme ordre de départ.
+- Corrigé : un clic sur un bouton dont l'effet n'était pas une nouvelle analyse n'était dessiné qu'au mouvement suivant de la souris.
+- Version 0.3.0.
+
+## 0.2.0
 
 ### Durée du montage
 

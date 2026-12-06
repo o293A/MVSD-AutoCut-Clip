@@ -51,3 +51,6 @@
 | Volume d'un clip | Dans `*.autocut.json`, de 0 à 2, défait avec les autres corrections. | Il suit le clip dans son dossier ; la ligne de commande le prend aussi. |
 | Volume de l'application | Un simple niveau appliqué à la lecture, enregistré dans `window.txt`. | Travailler au calme sans toucher aux clips ni à l'export. |
 
+| Ordre des clips | Une liste d'indices (`order`) donne l'ordre de prise : tirage au hasard au départ, ordre choisi pour une liste. Glisser une ligne la déplace dans cette liste. | Un seul mécanisme pour le tirage, la liste et le glisser-déposer ; un clip glissé dans la zone « montage » y entre. |
+| Liste de clips | Dossier du montage = dossier du premier clip ; noms uniques, sans dossier « sortie ». | Les clips rangés dans `N` ne doivent pas s'écraser entre eux. |
+| Projet gardé | `window.txt` (dossier ou « list ») et `project.txt` (fichiers d'une liste). | Reprendre là où on s'est arrêté ; le fichier est relu avec les mêmes contrôles. |

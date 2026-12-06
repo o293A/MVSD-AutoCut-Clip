@@ -6,7 +6,7 @@
 
 **Des montages de kills prêts à publier, à partir d'un dossier de clips.**
 
-Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les temps morts et assemble une vidéo à la durée voulue (une minute par défaut, ou « 1 min maximum » pour TikTok).
+Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les temps morts et assemble une vidéo à la durée voulue, avec des clips tirés au hasard ou choisis par vous, dans l'ordre que vous voulez (une minute par défaut, ou « 1 min maximum » pour TikTok).
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 ![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)
@@ -43,8 +43,9 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 
 ### Montage automatique
 
+- Au lancement, une **page d'accueil** demande comment choisir les clips : **tirés au hasard** dans un dossier, ou **liste de clips** que vous choisissez vous-même (plusieurs à la fois dans l'explorateur). Puis la **durée**, et c'est parti. Le projet en cours est retenu : il est repris au lancement suivant.
 - Garde l'action : 2 s avant le premier kill d'un passage, 0,7 s après le dernier. Les longues attentes entre deux kills sont coupées.
-- Tire les clips **au hasard** jusqu'à atteindre la **durée choisie** (1 minute par défaut) après coupe. Au choix, le dernier clip est terminé (« à peu près ») ou la vidéo ne dépasse jamais la durée (« strictement inférieur ou égal »).
+- Tire les clips **au hasard** (ou prend votre liste dans l'ordre) jusqu'à atteindre la **durée choisie** (1 minute par défaut) après coupe. Au choix, le dernier clip est terminé (« à peu près ») ou la vidéo ne dépasse jamais la durée (« strictement inférieur ou égal »).
 - Exporte la vidéo **à la taille des clips d'origine**, avec le son du jeu.
 - **Numérote** les montages (1, 2, 3…) sans jamais revenir en arrière.
 - **Range** les clips utilisés dans un dossier au numéro du montage : ils ne seront pas repris.
@@ -53,7 +54,8 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 
 - Lecteur intégré : lecture, image par image, vitesses 0,5x, 1x et 2x.
 - Montage complet **en plein écran** avant de l'exporter, avec le son.
-- **Durée du montage** : bouton « Durée » en haut. Saisie en heures, minutes et secondes, en minutes seulement ou en secondes seulement, et au choix « strictement inférieur ou égal » (le fichier ne dépasse jamais, par exemple 1 min pour TikTok) ou « à peu près » (le dernier clip peut dépasser). Le choix est retenu.
+- **Ordre des clips** : dans la liste de gauche, on **fait glisser** un clip vers le haut ou vers le bas ; le montage suit l'ordre de la liste. Un clip monté dans la zone « montage » y entre, un clip descendu en dessous en sort.
+- **Durée du montage** : choisie à l'accueil ; avec des clips tirés au hasard, le bouton « Durée » en haut permet de la changer ensuite. Saisie en heures, minutes et secondes, en minutes seulement ou en secondes seulement, et au choix « strictement inférieur ou égal » (le fichier ne dépasse jamais, par exemple 1 min pour TikTok) ou « à peu près » (le dernier clip peut dépasser). Le choix est retenu.
 - **Mode « Vert seul »** (bouton ou Tab) : joue le clip en ne gardant que les passages verts, les trous sont sautés comme dans le montage ; Tab revient au clip entier.
 - **Son par clip** : baisser, monter (jusqu'à 200 %) ou couper le son de chaque clip, enregistré à côté du clip, entendu dans l'aperçu et dans la vidéo exportée.
 - **Fenêtre « Audio du montage »** : tous les clips du montage, sélection (clic, Ctrl+clic, Maj+clic, Ctrl+A), puis couper, −10 %, +10 %, 100 % ou un niveau pour toute la sélection.
@@ -69,6 +71,9 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 - Thème, dernier dossier, volume de l'application et durée choisie sont retenus d'un lancement à l'autre.
 
 <div align="center">
+<img src="docs/images/fenetre-accueil.png" alt="Page d'accueil : clips tirés au hasard ou liste de clips" width="900">
+<br><em>La page d'accueil : on choisit comment les clips sont pris, puis la durée.</em>
+<br><br>
 <img src="docs/images/fenetre-claire.png" alt="Mode clair avec le mode Vert seul activé" width="900">
 <br><em>Mode clair, avec « Vert seul » activé : seuls les passages verts sont joués.</em>
 <br><br>
@@ -91,12 +96,14 @@ Gardez `ffmpeg.exe` et `ffprobe.exe` dans le même dossier que l'application. Au
 
 ## Utilisation
 
-1. **Choisir un dossier** (ou le déposer sur la fenêtre) : les clips à sa racine sont analysés.
-2. **Régler la durée** (bouton « Durée » en haut, 1 minute au plus par défaut), puis **vérifier** : la liste montre d'abord les clips du prochain montage, dans l'ordre de passage. « Actualiser » refait un tirage.
-3. **Corriger** au besoin avec le lecteur et la timeline, et régler le son des clips.
+1. **Choisir le projet** sur la page d'accueil, puis « Suivant » :
+   - **Clips tirés au hasard** : choisir un dossier (ou le déposer sur la fenêtre) ; les clips à sa racine sont analysés.
+   - **Liste de clips** : choisir les clips voulus dans l'explorateur (Ctrl ou Maj pour en prendre plusieurs). Ils doivent avoir des noms différents.
+2. **Choisir la durée** (heures, minutes, secondes, « strictement inférieur ou égal » ou « à peu près »), puis « Terminer ». Avec des clips tirés au hasard, le bouton « Durée » de la fenêtre permet de la changer ensuite. **Vérifier** : la liste montre d'abord les clips du prochain montage, dans l'ordre de passage. « Actualiser » refait un tirage (ou relit la liste). « Nouveau projet » revient à l'accueil.
+3. **Corriger** au besoin avec le lecteur et la timeline, **changer l'ordre** en glissant les clips de la liste, et régler le son des clips.
 4. **Créer le montage**. S'il n'y a pas assez de clips pour atteindre la durée, l'application demande confirmation.
 
-Résultat, pour le montage numéro 5 :
+Avec une liste, la vidéo et le dossier du montage sont créés dans le dossier du premier clip de la liste. Résultat, pour le montage numéro 5 :
 
 ```
 Mes clips\
@@ -133,6 +140,7 @@ La timeline montre la courbe de détection, les deux seuils (pointillés), les k
 | Passages verts seuls | « Vert seul (Tab) » | Tab : entrer et sortir du mode |
 | Son d'un clip | Curseur et bouton haut-parleur sous la timeline | Ctrl+Z défait aussi un réglage de son |
 | Son de plusieurs clips | « Audio du montage » | Ctrl+A : tout, Maj+clic : de l'un à l'autre, Ctrl+clic : ajouter |
+| Changer l'ordre des clips | glisser une ligne de la liste de gauche | |
 | Se placer | clic ou glisser sur la timeline | |
 | Ajouter un kill | clic droit, ou « Ajouter un kill » | |
 | Retirer un kill | clic droit sur son trait, ou « Retirer le kill » | |
@@ -179,7 +187,7 @@ cargo run --release -p mvsd-autocut-cli -- export "C:\chemin\vers\mes\clips" -o 
 
 ## Réglages et presets
 
-La fenêtre utilise les réglages par défaut, sauf la durée (bouton « Durée »). La ligne de commande permet de les changer, avec trois presets fournis (`pre_roll` / `post_roll` / `max_gap`) : « Comme l'exemple » (2 / 0.7 / 5), « Nerveux » (1.2 / 0.5 / 3) et « Large » (3 / 1.2 / 7). Un preset personnel est un fichier `.toml` ; les clés inconnues, les valeurs hors bornes et les fichiers de plus de 64 Kio sont refusés.
+La fenêtre utilise les réglages par défaut, sauf la durée (choisie à l'accueil). La ligne de commande permet de les changer, avec trois presets fournis (`pre_roll` / `post_roll` / `max_gap`) : « Comme l'exemple » (2 / 0.7 / 5), « Nerveux » (1.2 / 0.5 / 3) et « Large » (3 / 1.2 / 7). Un preset personnel est un fichier `.toml` ; les clés inconnues, les valeurs hors bornes et les fichiers de plus de 64 Kio sont refusés.
 
 ```toml
 name = "Mon preset"
@@ -289,6 +297,8 @@ Les choix techniques sont dans [DECISIONS.md](DECISIONS.md), l'historique dans [
 - La détection repose sur l'icône de kill du jeu : un changement de l'interface de MVSD peut la perturber.
 - Le son de l'aperçu est calé sur l'image à environ 60 ms près, sans mesure possible à l'oreille dans les tests : un léger décalage peut subsister selon la carte son. Avancer image par image ou chercher dans la timeline est muet.
 - Dans la fenêtre, seule la durée se règle ; la détection et la découpe se changent par la ligne de commande.
+- Avec une liste, la durée limite le montage : les clips sont pris dans l'ordre jusqu'à la durée, les suivants restent pour un autre montage. Pour tout prendre, choisir une durée longue (jusqu'à 1 h).
+- Le changement d'ordre ne se défait pas avec « Défaire ». L'ordre d'une liste est retenu ; celui d'un tirage au hasard ne l'est pas.
 - L'encodeur NVIDIA (NVENC) de ffmpeg 9.1 demande un pilote 610.00 ou plus récent ; sinon l'encodage se fait sur le processeur (x264).
 - Le seuil bas (0,68) est proche des scores de l'icône affichée (au-dessus de 0,70). Si un kill est compté deux fois, le baisser.
 - L'ordre `name` est alphabétique : `skill10` passe avant `skill2`.
