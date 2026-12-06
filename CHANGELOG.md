@@ -10,6 +10,7 @@
 - Liste : les clips sont pris dans l'ordre de la liste, jusqu'à la durée choisie ; la vidéo et le dossier du montage vont dans le dossier du premier clip. Deux clips de même nom, les fichiers qui ne sont pas des vidéos et ceux du dossier « sortie » sont refusés.
 - Les clips de la liste de gauche se glissent vers le haut ou vers le bas pour choisir l'ordre (défilement automatique au bord). Le montage suit l'ordre de la liste, avec un tirage au hasard comme ordre de départ.
 - Corrigé : un clic sur un bouton dont l'effet n'était pas une nouvelle analyse n'était dessiné qu'au mouvement suivant de la souris.
+- Corrigé : Tab n'activait « Vert seul » qu'une fois sur plusieurs : egui prenait la touche pour changer le focus, et un bouton resté actif bloquait les raccourcis. Les raccourcis ne sont plus bloqués que pendant la saisie d'un nombre.
 - Version 0.3.0.
 
 ## 0.2.0

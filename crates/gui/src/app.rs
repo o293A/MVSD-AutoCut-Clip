@@ -239,7 +239,7 @@ impl App {
         self.session.receive(&self.wake);
         // Keys are the program's own: Tab and Space must not reach a focused button.
         // Except in a field being typed in.
-        if !ctx.egui_wants_keyboard_input() {
+        if !ctx.text_edit_focused() {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);

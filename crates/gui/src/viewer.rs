@@ -586,7 +586,7 @@ impl Viewer {
 
     fn keys(&mut self, ui: &Ui, session: &Session) -> Option<Action> {
         // A number being typed is not a command.
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().text_edit_focused() {
             return None;
         }
         let pressed = |modifiers, key| ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
@@ -875,12 +875,14 @@ impl Viewer {
 /// repeats would start the player over and over.
 fn tapped(ctx: &Context, key: Key) -> bool {
     ctx.input_mut(|i| {
-        let fresh = i.events.iter().any(|e| {
+        // The raw events: egui takes Tab for moving the focus and drops it from the others.
+        let fresh = i.raw.events.iter().any(|e| {
             matches!(e, Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
                 if *k == key && modifiers.is_none())
         });
         // Taken in any case, so that a repeat does not reach anything else.
-        i.consume_key(Modifiers::NONE, key) && fresh
+        i.consume_key(Modifiers::NONE, key);
+        fresh
     })
 }
 
