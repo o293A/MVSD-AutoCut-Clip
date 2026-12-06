@@ -2,6 +2,30 @@
 
 ## Non publié
 
+### Durée du montage
+
+- Bouton « Durée » en haut de la fenêtre : durée en h/min/s, en minutes seules ou en secondes seules, raccourcis 30 s, 1 min, 2 min, 3 min, 10 min.
+- Règle « strictement inférieur ou égal » : seuls des clips entiers qui tiennent encore sont pris, avec une marge de sécurité (0,05 s par passage, 0,15 s au total) pour que le fichier exporté ne dépasse jamais ; vérifié sur des exports réels.
+- Règle « à peu près » : comme avant, le dernier clip peut dépasser.
+- Durée et règle enregistrées dans `window.txt`.
+
+### Mode vert et corrections
+
+- Bouton « Vert seul » et touche Tab : lecture des seuls passages verts du clip, trous sautés ; le bouton reste enfoncé tant que le mode est actif, Tab revient au clip entier.
+- La lecture saute aussi les trous quand on lance la lecture depuis un trou de la timeline.
+- Corrigé : un clip dont le son dépasse l'image avait une durée trop longue, un passage pris après la fin de l'image faisait échouer tout l'export.
+- Corrigé : les touches Tab et Espace pouvaient atteindre un bouton sélectionné et agir deux fois ; une touche maintenue ne relance plus la lecture en boucle.
+- Le cache d'analyse supprime les entrées de plus de deux mois.
+- Moins d'allocations par image en plein écran.
+
+### Son
+
+- Le lecteur joue le son (clip, montage, plein écran), avec la vitesse choisie.
+- Volume de chaque clip (0 à 200 %) ou muet, enregistré dans `*.autocut.json`, appliqué à l'aperçu, à l'export (`volume`, `alimiter` au-dessus de 100 %) et à la ligne de commande.
+- Fenêtre « Audio du montage » : sélection multiple (clic, Ctrl+clic, Maj+clic, Ctrl+A) et réglage groupé, défait en une fois.
+- Volume et muet de l'application, enregistrés ; ils ne touchent pas au son des clips ni à l'export.
+- Nouvelle dépendance : `rodio` (sortie audio seulement).
+
 ### Logo
 
 - Nouveau logo : fenêtre, barre de titre et exécutable.

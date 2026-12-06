@@ -272,3 +272,67 @@ fn vertical_background_keeps_the_colours() {
         }
     }
 }
+
+/// Loudest sample of the sound of `path`, in dB.
+fn loudest(tools: &Tools, path: &Path) -> f64 {
+    let out = command(&tools.ffmpeg)
+        .args(["-v", "info", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-af", "volumedetect", "-vn", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    let line = text.lines().find(|l| l.contains("max_volume")).unwrap();
+    let value = line.rsplit("max_volume:").next().unwrap();
+    value.trim().trim_end_matches(" dB").parse().unwrap()
+}
+
+#[test]
+fn the_volume_of_a_clip_is_in_the_exported_sound() {
+    let tools = Tools::locate(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut clips = session(&tools, dir.path());
+    let plan = timeline(vec![vec![segment(0, 0.5, 2.0)]]);
+    let (output, perf) = (x264(), PerfParams::default());
+    let mut level = |volume: f64| {
+        clips[0].volume = volume;
+        let out = dir.path().join(format!("out{volume}"));
+        let export = Export::prepare(&tools, &clips, &plan, &output, &perf, &out).unwrap();
+        let path = export
+            .run(false, &CancelToken::default(), &|_| {})
+            .remove(0)
+            .unwrap();
+        loudest(&tools, &path)
+    };
+    let recorded = level(1.0);
+    let half = level(0.5);
+    assert!((recorded - half - 6.0).abs() < 1.0, "{recorded} / {half}");
+    assert!(level(0.0) < -80.0);
+    assert!(level(2.0) <= 0.0);
+}
+
+/// A clip whose sound outlasts its picture is as long as its picture, and a
+/// passage up to the end of that exports.
+#[test]
+fn a_passage_to_the_end_of_the_picture_exports() {
+    let tools = Tools::locate(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long sound.mp4");
+    let made = command(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=320x240:rate=30:duration=2")
+        .args(["-f", "lavfi", "-i", "sine=duration=4"])
+        .args(["-c:a", "aac", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let clips = vec![open_clip(&tools, &path).unwrap()];
+    let end = clips[0].media.duration;
+    assert!(end < 2.5, "{end}");
+    let plan = timeline(vec![vec![segment(0, 0.5, 1.0), segment(0, end - 0.5, end)]]);
+    let (output, perf) = (x264(), PerfParams::default());
+    let export = Export::prepare(&tools, &clips, &plan, &output, &perf, dir.path()).unwrap();
+    let results = export.run(false, &CancelToken::default(), &|_| {});
+    decodes(&tools, &results.into_iter().next().unwrap().unwrap());
+}

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -114,6 +114,26 @@ impl Cache {
         Ok(())
     }
 
+    /// Removes the entries written more than `age` ago: clips are filed away
+    /// after their montage, and their analysis is never asked for again. Entries
+    /// that cannot be examined or removed are left; this is only housekeeping.
+    pub fn prune(&self, age: Duration) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > age));
+            if old && is_entry(&path) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
     /// Removes the entries, and nothing else that the folder may hold.
     ///
     /// # Errors
@@ -159,6 +179,7 @@ mod tests {
                 has_audio: false,
             },
             created: SystemTime::UNIX_EPOCH,
+            volume: 1.0,
         }
     }
 
@@ -201,11 +222,18 @@ mod tests {
         let key = "a".repeat(64);
         assert_eq!(cache.load(&key), None);
         cache.store(&key, &analysis).unwrap();
-        assert_eq!(cache.load(&key), Some(analysis));
+        assert_eq!(cache.load(&key), Some(analysis.clone()));
         fs::write(cache.path_of(&key), "damaged").unwrap();
         assert_eq!(cache.load(&key), None);
         let other = cache.dir.join("keep.txt");
         fs::write(&other, "x").unwrap();
+        // Recent entries stay, old ones go, other files are never touched.
+        cache.store(&key, &analysis).unwrap();
+        cache.prune(Duration::from_secs(3600));
+        assert!(cache.path_of(&key).exists());
+        cache.prune(Duration::ZERO);
+        assert!(!cache.path_of(&key).exists() && other.exists());
+        cache.store(&key, &analysis).unwrap();
         cache.clear().unwrap();
         assert!(other.exists() && !cache.path_of(&key).exists());
     }

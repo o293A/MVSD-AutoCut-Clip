@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use mvsd_autocut_core::Error;
 use mvsd_autocut_core::cache::Cache;
@@ -16,11 +17,15 @@ use mvsd_autocut_core::edits::Edits;
 use mvsd_autocut_core::ffmpeg::Tools;
 use mvsd_autocut_core::library::{Event, analyze_all, compare_clips, list_videos};
 use mvsd_autocut_core::model::{ClipInfo, ScoreCurve, Timeline, VideoPlan};
-use mvsd_autocut_core::montage::{self, Job, Montage};
+use mvsd_autocut_core::montage::{self, Fit, Job, Montage};
 use mvsd_autocut_core::params::PerfParams;
 use mvsd_autocut_core::paths::AppDirs;
 use mvsd_autocut_core::plan::ClipKills;
 use mvsd_autocut_core::preset::Preset;
+
+/// Shortest and longest montage that can be asked for, in seconds.
+pub const MIN_TARGET: f64 = 10.0;
+pub const MAX_TARGET: f64 = 3600.0;
 
 /// Asks the window to draw again.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -46,7 +51,7 @@ impl Scan {
     }
 
     /// Plans the montage again, with the same random order.
-    fn replan(&mut self, preset: &Preset) {
+    fn replan(&mut self, preset: &Preset, fit: Fit) {
         let kills: Vec<ClipKills> = self
             .clips
             .iter()
@@ -55,7 +60,7 @@ impl Scan {
             .map(|((clip, detected), edits)| edits.apply(clip.media.duration, detected))
             .collect();
         let target = preset.output.target_duration;
-        self.timeline = montage::select(&kills, &preset.cut, target, self.draw);
+        self.timeline = montage::select(&kills, &preset.cut, target, fit, self.draw);
     }
 
     /// Length of the planned montage, in seconds.
@@ -127,16 +132,22 @@ pub struct Notice {
 pub struct Session {
     dirs: AppDirs,
     pub preset: Preset,
+    /// How the length of the montage relates to its target.
+    pub fit: Fit,
     pub folder: Option<PathBuf>,
     pub scan: Option<Scan>,
     pub notice: Option<Notice>,
     /// The number the next montage will get, as last read.
     pub number: Result<u64, String>,
     task: Option<Task>,
-    /// Corrections to go back to, and those undone: clip and its former state.
-    undo: Vec<(usize, Edits)>,
-    redo: Vec<(usize, Edits)>,
+    /// Corrections to go back to, and those undone: each step is made of clips
+    /// with their former state.
+    undo: Vec<Step>,
+    redo: Vec<Step>,
 }
+
+/// Clips and the state of their corrections.
+type Step = Vec<(usize, Edits)>;
 
 impl Session {
     pub fn new(dirs: AppDirs) -> Self {
@@ -144,7 +155,13 @@ impl Session {
             number: next_number(&dirs),
             dirs,
             // The default preset; the size of its videos is that of the source.
-            preset: Preset::builtins().swap_remove(0),
+            preset: {
+                let mut preset = Preset::builtins().swap_remove(0);
+                // Only the target counts here, and a short one must stay valid.
+                preset.output.tolerance = 0.0;
+                preset
+            },
+            fit: Fit::default(),
             folder: None,
             scan: None,
             notice: None,
@@ -183,9 +200,9 @@ impl Session {
         self.undo.clear();
         self.redo.clear();
         self.number = next_number(&self.dirs);
-        let (dirs, preset) = (self.dirs.clone(), self.preset.clone());
+        let (dirs, preset, fit) = (self.dirs.clone(), self.preset.clone(), self.fit);
         self.start(Work::Scanning, wake, move |send, cancel, wake| {
-            Message::Scanned(scan(&folder, &dirs, &preset, cancel, send, wake))
+            Message::Scanned(scan(&folder, &dirs, (&preset, fit), cancel, send, wake))
         });
     }
 
@@ -221,6 +238,29 @@ impl Session {
         });
     }
 
+    /// The target length of the montage, in seconds.
+    pub fn target(&self) -> f64 {
+        self.preset.output.target_duration
+    }
+
+    /// Asks for a montage of `seconds`, at most or about; plans it again.
+    pub fn set_length(&mut self, seconds: f64, fit: Fit) {
+        if self.task.is_some() {
+            return;
+        }
+        let seconds = if seconds.is_finite() {
+            seconds.clamp(MIN_TARGET, MAX_TARGET)
+        } else {
+            return;
+        };
+        self.preset.output.target_duration = seconds;
+        self.fit = fit;
+        if let Some(scan) = &mut self.scan {
+            scan.replan(&self.preset, self.fit);
+        }
+        self.notice = None;
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -231,29 +271,49 @@ impl Session {
 
     /// Corrects clip `index`. False if nothing changed.
     pub fn change(&mut self, index: usize, edits: Edits) -> bool {
-        let Some(former) = self.put(index, edits) else {
+        self.change_many(vec![(index, edits)])
+    }
+
+    /// Corrects several clips as one step, undone together.
+    pub fn change_many(&mut self, changes: Step) -> bool {
+        let former = self.put_all(changes);
+        if former.is_empty() {
             return false;
-        };
-        self.undo.push((index, former));
+        }
+        self.undo.push(former);
         self.redo.clear();
         true
     }
 
-    /// The clip concerned.
+    /// The first clip concerned.
     pub fn undo(&mut self) -> Option<usize> {
-        let (index, edits) = self.undo.last().cloned()?;
-        let former = self.put(index, edits)?;
-        self.undo.pop();
-        self.redo.push((index, former));
+        let step = self.undo.pop()?;
+        let former = self.put_all(step.clone());
+        let Some(&(index, _)) = former.first() else {
+            self.undo.push(step);
+            return None;
+        };
+        self.redo.push(former);
         Some(index)
     }
 
     pub fn redo(&mut self) -> Option<usize> {
-        let (index, edits) = self.redo.last().cloned()?;
-        let former = self.put(index, edits)?;
-        self.redo.pop();
-        self.undo.push((index, former));
+        let step = self.redo.pop()?;
+        let former = self.put_all(step.clone());
+        let Some(&(index, _)) = former.first() else {
+            self.redo.push(step);
+            return None;
+        };
+        self.undo.push(former);
         Some(index)
+    }
+
+    /// Puts each state in place; returns the former ones of those that changed.
+    fn put_all(&mut self, changes: Step) -> Step {
+        changes
+            .into_iter()
+            .filter_map(|(index, edits)| self.put(index, edits).map(|former| (index, former)))
+            .collect()
     }
 
     /// Saves the corrections of a clip and plans again; returns the former ones.
@@ -271,7 +331,8 @@ impl Session {
             return None;
         }
         let former = std::mem::replace(&mut scan.edits[index], edits);
-        scan.replan(&self.preset);
+        scan.clips[index].volume = scan.edits[index].volume();
+        scan.replan(&self.preset, self.fit);
         self.notice = None;
         Some(former)
     }
@@ -390,7 +451,7 @@ fn report(montage: &Montage) -> Notice {
 fn scan(
     folder: &Path,
     dirs: &AppDirs,
-    preset: &Preset,
+    (preset, fit): (&Preset, Fit),
     cancel: &CancelToken,
     send: &Sender<Message>,
     wake: &Wake,
@@ -412,6 +473,8 @@ fn scan(
     let hwaccel = PerfParams::default().hwaccel;
     let detector = Detector::new(tools.clone(), preset.detect.clone(), hwaccel).map_err(text)?;
     let cache = Cache::new(&dirs.cache);
+    // Two months: long enough for clips waiting for their turn.
+    cache.prune(Duration::from_secs(60 * 24 * 3600));
     let finished = AtomicU32::new(0);
     let total = u32::try_from(paths.len()).unwrap_or(u32::MAX).max(1);
     let results = analyze_all(
@@ -448,9 +511,10 @@ fn scan(
         failures,
         timeline: Timeline::default(),
     };
-    for (clip, analysis) in found {
+    for (mut clip, analysis) in found {
         match Edits::load(&clip.path) {
             Ok(edits) => {
+                clip.volume = edits.volume();
                 let kills = analysis.kills(&preset.detect);
                 scan.detected.push(kills.iter().map(|k| k.time).collect());
                 scan.edits.push(edits);
@@ -460,7 +524,7 @@ fn scan(
             Err(error) => scan.failures.push((clip.path, french(&error))),
         }
     }
-    scan.replan(preset);
+    scan.replan(preset, fit);
     Ok(scan)
 }
 

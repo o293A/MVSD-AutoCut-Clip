@@ -13,6 +13,11 @@ pub struct Quality {
     fps: f64,
 }
 
+/// Rate of the sound handed to the player, in two channels.
+pub const AUDIO_RATE: u32 = 48_000;
+/// Samples per channel in one chunk of sound: 50 ms.
+const CHUNK_FRAMES: usize = 2400;
+
 /// For the player in the window: smoother is not worth the copies.
 pub const SMALL: Quality = Quality {
     width: 960,
@@ -80,6 +85,55 @@ pub fn frames(
     command.args(["-f", "rawvideo", "pipe:1"]);
     let length = width as usize * height as usize * 3;
     ffmpeg::stream_frames(command, &clip.path, length, cancel, on_frame)
+}
+
+/// Hands the sound of `clip` from `from` to `until` seconds, as interleaved
+/// stereo samples at `AUDIO_RATE`, to `on_chunk`. The volume of the clip is
+/// applied, and `speed` changes the pace without the pitch.
+///
+/// # Errors
+/// Returns an error if the sound cannot be decoded there or the work is cancelled.
+pub fn audio(
+    tools: &Tools,
+    clip: &ClipInfo,
+    (from, until): (f64, f64),
+    speed: f64,
+    cancel: &CancelToken,
+    mut on_chunk: impl FnMut(&[f32]),
+) -> Result<()> {
+    let absolute = std::path::absolute(&clip.path).map_err(Error::io(&clip.path))?;
+    let mut command = ffmpeg::command(&tools.ffmpeg);
+    command.args(["-v", "error", "-nostdin", "-ss", &from.max(0.0).to_string()]);
+    command.args(["-t", &(until - from).max(0.1).to_string()]);
+    command.args(ffmpeg::INPUT_GUARD).arg("-i").arg(absolute);
+    command.args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+    let mut filters: Vec<String> = clip.volume_filter().into_iter().collect();
+    // `atempo` does not go under one half in one step.
+    let mut left = speed.clamp(0.25, 4.0);
+    while left < 0.5 {
+        filters.push("atempo=0.5".to_owned());
+        left /= 0.5;
+    }
+    if (left - 1.0).abs() > 1e-9 {
+        filters.push(format!("atempo={left}"));
+    }
+    if !filters.is_empty() {
+        command.arg("-af").arg(filters.join(","));
+    }
+    command.args(["-ac", "2", "-ar", &AUDIO_RATE.to_string()]);
+    command.args(["-f", "f32le", "pipe:1"]);
+    let mut samples = Vec::with_capacity(CHUNK_FRAMES * 2);
+    ffmpeg::stream_frames(command, &clip.path, CHUNK_FRAMES * 2 * 4, cancel, |bytes| {
+        samples.clear();
+        samples.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b)),
+        );
+        on_chunk(&samples);
+    })
 }
 
 #[cfg(test)]

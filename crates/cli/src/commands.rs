@@ -226,9 +226,10 @@ fn analyze(
         edits: Vec::new(),
         failures,
     };
-    for (clip, analysis) in found {
+    for (mut clip, analysis) in found {
         match Edits::load(&clip.path) {
             Ok(edits) => {
+                clip.volume = edits.volume();
                 session.clips.push(clip);
                 session.analyses.push(analysis);
                 session.edits.push(edits);

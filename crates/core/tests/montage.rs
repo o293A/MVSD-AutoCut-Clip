@@ -9,7 +9,7 @@ use mvsd_autocut_core::cancel::CancelToken;
 use mvsd_autocut_core::ffmpeg::{Tools, command, probe};
 use mvsd_autocut_core::library::{list_videos, open_clip};
 use mvsd_autocut_core::model::ClipInfo;
-use mvsd_autocut_core::montage::{Job, create, last_number, select};
+use mvsd_autocut_core::montage::{Fit, Job, create, last_number, select};
 use mvsd_autocut_core::params::{CutParams, Encoder, OutputParams, PerfParams};
 use mvsd_autocut_core::plan::ClipKills;
 
@@ -64,7 +64,7 @@ fn montages_are_numbered_and_their_clips_filed_away() {
                 cuts: None,
             })
             .collect();
-        let timeline = select(&kills, &CutParams::default(), target, 0);
+        let timeline = select(&kills, &CutParams::default(), target, Fit::Around, 0);
         let job = Job {
             tools: &tools,
             clips: &clips,
@@ -107,7 +107,7 @@ fn montages_are_numbered_and_their_clips_filed_away() {
         kills: vec![2.0],
         cuts: None,
     }];
-    let timeline = select(&kills, &CutParams::default(), 60.0, 0);
+    let timeline = select(&kills, &CutParams::default(), 60.0, Fit::Around, 0);
     let cancel = CancelToken::default();
     cancel.cancel();
     let job = Job {
@@ -133,4 +133,43 @@ fn montages_are_numbered_and_their_clips_filed_away() {
     let filed = folder.join("2").join(sidecar.file_name().unwrap());
     assert!(filed.exists() && !sidecar.exists());
     assert!(matches!(make(60.0), Err(Error::NothingToExport)));
+}
+
+/// A video asked to last at most a limit never lasts longer, whatever the number
+/// of pieces joined.
+#[test]
+fn a_strict_limit_holds_on_the_exported_file() {
+    use mvsd_autocut_core::export::Export;
+    let tools = Tools::locate(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..9 {
+        make_clip(&tools, &dir.path().join(format!("c{i}.mp4")));
+    }
+    let clips = clips_in(&tools, dir.path());
+    let kills: Vec<ClipKills> = clips
+        .iter()
+        .map(|c| ClipKills {
+            duration: c.media.duration,
+            kills: vec![1.0, 2.2, 3.0],
+            cuts: None,
+        })
+        .collect();
+    let (output, perf) = (OutputParams::default(), PerfParams::default());
+    let output = OutputParams {
+        encoder: Encoder::X264,
+        ..output
+    };
+    for limit in [7.0, 12.0, 20.0] {
+        let timeline = select(&kills, &CutParams::default(), limit, Fit::AtMost, 5);
+        assert!(!timeline.videos[0].segments.is_empty(), "{limit}");
+        let out = dir.path().join(format!("out{limit}"));
+        let export = Export::prepare(&tools, &clips, &timeline, &output, &perf, &out).unwrap();
+        let path = export
+            .run(false, &CancelToken::default(), &|_| {})
+            .remove(0)
+            .unwrap();
+        let length = probe(&tools, &path).unwrap().duration;
+        assert!(length <= limit, "{limit}: {length}");
+        assert!(length > limit - 5.0, "{limit}: {length} is far too short");
+    }
 }

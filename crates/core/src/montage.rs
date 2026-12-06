@@ -19,11 +19,29 @@ use crate::plan::{ClipKills, plan};
 /// Folder of the finished videos, inside the clips folder.
 pub const OUTPUT_FOLDER: &str = "sortie";
 
+/// How the length of a montage relates to the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fit {
+    /// About: clips are taken until the target is reached, the last one whole.
+    #[default]
+    Around,
+    /// Never longer than the target, as a platform that cuts at a limit asks.
+    AtMost,
+}
+
+/// What an exported segment may last more than planned: the picture is cut on
+/// a frame of the output, and its pieces are joined.
+const SEGMENT_MARGIN: f64 = 0.05;
+/// What the whole file may last more than planned: the sound has a lead-in.
+const FILE_MARGIN: f64 = 0.15;
+
 /// The clips of the next montage, drawn at random until their kept parts (dead
-/// time already cut) reach `target` seconds. The clip that crosses the target is
-/// kept whole. The same `seed` gives the same draw.
+/// time already cut) reach `target` seconds. With [`Fit::Around`] the clip that
+/// crosses the target is kept whole; with [`Fit::AtMost`] only clips that still
+/// fit are taken, with a margin so that the file itself never lasts longer. The
+/// same `seed` gives the same draw.
 #[must_use]
-pub fn select(clips: &[ClipKills], cut: &CutParams, target: f64, seed: u64) -> Timeline {
+pub fn select(clips: &[ClipKills], cut: &CutParams, target: f64, fit: Fit, seed: u64) -> Timeline {
     let mut order: Vec<usize> = (0..clips.len()).collect();
     order.sort_by_cached_key(|&i| {
         let mut hasher = DefaultHasher::new();
@@ -37,16 +55,33 @@ pub fn select(clips: &[ClipKills], cut: &CutParams, target: f64, seed: u64) -> T
     };
     let mut timeline = plan(&drawn, cut, &everything);
     if let Some(video) = timeline.videos.first_mut() {
-        let mut length = 0.0;
-        let mut last = None;
-        let kept = video.segments.iter().take_while(|segment| {
-            let keep = length < target - 1e-9 || last == Some(segment.clip);
-            length += segment.duration();
-            last = Some(segment.clip);
-            keep
-        });
-        let count = kept.count();
-        video.segments.truncate(count);
+        match fit {
+            Fit::Around => {
+                let mut length = 0.0;
+                let mut last = None;
+                let kept = video.segments.iter().take_while(|segment| {
+                    let keep = length < target - 1e-9 || last == Some(segment.clip);
+                    length += segment.duration();
+                    last = Some(segment.clip);
+                    keep
+                });
+                let count = kept.count();
+                video.segments.truncate(count);
+            }
+            Fit::AtMost => {
+                let mut left = target - FILE_MARGIN;
+                let mut kept = Vec::new();
+                // The segments of a clip follow one another: a clip fits whole or not.
+                for group in video.segments.chunk_by(|a, b| a.clip == b.clip) {
+                    let length: f64 = group.iter().map(|s| s.duration() + SEGMENT_MARGIN).sum();
+                    if length <= left + 1e-9 {
+                        left -= length;
+                        kept.extend_from_slice(group);
+                    }
+                }
+                video.segments = kept;
+            }
+        }
         // Back to the indices of `clips`.
         for segment in &mut video.segments {
             segment.clip = order[segment.clip];
@@ -269,7 +304,7 @@ mod tests {
         ];
         let mut draws = std::collections::BTreeSet::new();
         for seed in 0..50 {
-            let timeline = select(&clips, &cut, 25.0, seed);
+            let timeline = select(&clips, &cut, 25.0, Fit::Around, seed);
             assert_eq!(timeline.clips_without_kills, [1]);
             let segments = &timeline.videos[0].segments;
             let mut order: Vec<usize> = segments.iter().map(|s| s.clip).collect();
@@ -293,10 +328,63 @@ mod tests {
             draws.insert(order);
         }
         assert!(draws.len() > 5, "{draws:?}");
-        assert_eq!(select(&clips, &cut, 25.0, 3), select(&clips, &cut, 25.0, 3));
-        let everything = select(&clips, &cut, 600.0, 1);
+        let again = |fit| select(&clips, &cut, 25.0, fit, 3);
+        assert_eq!(again(Fit::Around), again(Fit::Around));
+        let everything = select(&clips, &cut, 600.0, Fit::Around, 1);
         assert_eq!(everything.videos[0].segments.len(), 5);
-        assert_eq!(select(&[clip(&[])], &cut, 60.0, 1).videos.len(), 0);
+        assert_eq!(
+            select(&[clip(&[])], &cut, 60.0, Fit::Around, 1)
+                .videos
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn at_most_never_goes_over_and_takes_what_still_fits() {
+        let cut = CutParams {
+            pre_roll: 5.0,
+            post_roll: 5.0,
+            max_gap: 1.0,
+            ..CutParams::default()
+        };
+        // Kept parts of 10 s, 20 s (two), 10 s and 10 s: 50 s in all.
+        let clips = [
+            clip(&[10.0]),
+            clip(&[10.0, 50.0]),
+            clip(&[10.0]),
+            clip(&[30.0]),
+        ];
+        for target in [5.0, 10.0, 25.0, 35.0, 49.0, 60.0] {
+            for seed in 0..40 {
+                let timeline = select(&clips, &cut, target, Fit::AtMost, seed);
+                let length: f64 = timeline
+                    .videos
+                    .first()
+                    .map_or(0.0, |v| v.segments.iter().map(Segment::duration).sum());
+                assert!(length <= target - FILE_MARGIN, "{target} {seed}: {length}");
+                // Whole clips only, and the room left is smaller than any clip left out.
+                if let Some(video) = timeline.videos.first() {
+                    let taken: std::collections::BTreeSet<usize> =
+                        video.segments.iter().map(|s| s.clip).collect();
+                    for out in (0..clips.len()).filter(|i| !taken.contains(i)) {
+                        let own: f64 = select(&clips[out..=out], &cut, 1e9, Fit::Around, 0).videos
+                            [0]
+                        .segments
+                        .iter()
+                        .map(Segment::duration)
+                        .sum();
+                        assert!(
+                            length + own + 0.1 > target - FILE_MARGIN,
+                            "{target} {seed}: clip {out} would fit"
+                        );
+                    }
+                }
+            }
+        }
+        // Nothing fits in less than the shortest clip.
+        let none = select(&clips, &cut, 5.0, Fit::AtMost, 0);
+        assert!(none.videos.iter().all(|v| v.segments.is_empty()));
     }
 
     #[test]

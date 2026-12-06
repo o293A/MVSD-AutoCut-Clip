@@ -23,6 +23,16 @@ pub struct ClipInfo {
     pub media: MediaInfo,
     /// File creation date, or modification date where the system has none.
     pub created: SystemTime,
+    /// Gain of the sound of the clip: 1.0 as recorded, 0.0 silent.
+    pub volume: f64,
+}
+
+impl ClipInfo {
+    /// The ffmpeg filter that gives the sound its volume, if it needs one.
+    #[must_use]
+    pub fn volume_filter(&self) -> Option<String> {
+        crate::ffmpeg::volume_filter(self.volume)
+    }
 }
 
 /// Best template matching score of each sample; sample `i` is at `i / scan_fps`.

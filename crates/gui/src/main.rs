@@ -5,6 +5,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
+mod audio_window;
+mod length_window;
 mod player;
 mod session;
 mod theme;

@@ -1,7 +1,9 @@
-//! Playing a clip, or passages one after the other, without sound. ffmpeg runs on
-//! a thread that hands over one frame at a time; nothing here blocks the window
-//! for more than a process takes to stop.
+//! Playing a clip, or passages one after the other, with their sound. ffmpeg
+//! runs on a thread that hands over one frame at a time, and on another for the
+//! sound; nothing here blocks the window for more than a process takes to stop.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,12 +14,17 @@ use mvsd_autocut_core::ffmpeg::Tools;
 use mvsd_autocut_core::model::ClipInfo;
 use mvsd_autocut_core::preview::{self, Quality};
 
+use crate::audio::Speaker;
 use crate::session::Wake;
 
 /// Longest sleep without looking at cancellation.
 const NAP: Duration = Duration::from_millis(15);
 /// This close to the end of a clip, a failure to decode is only its end.
 const TAIL: f64 = 0.5;
+/// Chunks of sound decoded ahead of the sound card.
+const QUEUE: usize = 16;
+/// Longest the first picture waits for the first sound.
+const SOUND_WAIT: Duration = Duration::from_millis(500);
 
 /// A stretch of one clip to play.
 #[derive(Debug, Clone)]
@@ -36,6 +43,8 @@ struct Worker {
     playing: bool,
     cancel: CancelToken,
     thread: Option<JoinHandle<Result<(), String>>>,
+    /// The thread feeding the sound card.
+    sound: Option<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -58,6 +67,9 @@ impl Drop for Worker {
         self.cancel.cancel();
         // Whatever it had to say no longer matters.
         let _ = self.join();
+        if let Some(sound) = self.sound.take() {
+            let _ = sound.join();
+        }
     }
 }
 
@@ -66,12 +78,16 @@ pub struct Player {
     wake: Wake,
     parts: Vec<Part>,
     quality: Quality,
+    speaker: Speaker,
     part: usize,
     /// Instant in the current clip, in seconds.
     time: f64,
     speed: f64,
     worker: Option<Worker>,
     slot: Slot,
+    /// A buffer given back by the window, for the next frame: at full size a
+    /// frame is several megabytes.
+    spare: Arc<Mutex<Vec<u8>>>,
     /// A still frame asked for while another was being decoded.
     wanted: Option<f64>,
     pub texture: Option<TextureHandle>,
@@ -80,18 +96,26 @@ pub struct Player {
 
 impl Player {
     /// Shows the first frame of the first part. `None` without any part.
-    pub fn new(tools: Tools, wake: Wake, parts: Vec<Part>, quality: Quality) -> Option<Self> {
+    pub fn new(
+        tools: Tools,
+        wake: Wake,
+        parts: Vec<Part>,
+        quality: Quality,
+        speaker: Speaker,
+    ) -> Option<Self> {
         let first = parts.first()?.start;
         let mut player = Self {
             tools,
             wake,
             parts,
             quality,
+            speaker,
             part: 0,
             time: 0.0,
             speed: 1.0,
             worker: None,
             slot: Slot::default(),
+            spare: Arc::default(),
             wanted: None,
             texture: None,
             error: None,
@@ -110,6 +134,29 @@ impl Player {
 
     pub fn speed(&self) -> f64 {
         self.speed
+    }
+
+    /// The volume of the clip being played.
+    pub fn volume(&self) -> f64 {
+        self.current().clip.volume
+    }
+
+    /// Takes in new volumes of clips: `volume` tells that of a clip by its index.
+    /// What is playing starts again, from where it is, with the new sound.
+    pub fn set_volumes(&mut self, volume: impl Fn(usize) -> Option<f64>) {
+        let current = self.part;
+        let mut heard = false;
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            if let Some(v) = volume(part.index)
+                && (v - part.clip.volume).abs() > 1e-9
+            {
+                part.clip.volume = v;
+                heard |= i == current;
+            }
+        }
+        if heard && self.playing() {
+            self.start(true);
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -149,11 +196,38 @@ impl Player {
         }
     }
 
+    /// Puts `part` on the passage of the current clip that holds `time`, or on the
+    /// next one when `time` is in a hole, or on the first one after the last.
+    /// Returns where playing is to begin.
+    fn locate(&mut self, time: f64) -> f64 {
+        let clip = self.current().index;
+        let of_clip = || {
+            self.parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.index == clip)
+        };
+        let inside = of_clip().find(|(_, p)| p.start - 1e-9 <= time && time <= p.end + 1e-9);
+        let (i, at) = match inside {
+            Some((i, _)) => (i, time),
+            None => match of_clip()
+                .find(|(_, p)| p.start > time)
+                .or_else(|| of_clip().next())
+            {
+                Some((i, p)) => (i, p.start),
+                None => return time,
+            },
+        };
+        self.part = i;
+        at
+    }
+
     pub fn toggle(&mut self) {
         if self.playing() {
             self.pause();
             return;
         }
+        self.time = self.locate(self.time);
         let end = self.current().end;
         // At the end, from the beginning again.
         if self.time >= end - 0.1 {
@@ -184,13 +258,18 @@ impl Player {
     fn start(&mut self, playing: bool) {
         // The previous ffmpeg is gone before the next one starts.
         self.worker = None;
+        if playing {
+            // Passages are played, holes between them are not.
+            self.time = self.locate(self.time);
+        }
         self.wanted = None;
         self.slot = Slot::default();
         let part = self.current().clone();
-        let (tools, slot, wake) = (
+        let (tools, slot, wake, spare) = (
             self.tools.clone(),
             Arc::clone(&self.slot),
             Arc::clone(&self.wake),
+            Arc::clone(&self.spare),
         );
         let cancel = CancelToken::default();
         let token = cancel.clone();
@@ -203,6 +282,14 @@ impl Player {
         } else {
             time - 0.5 / part.clip.media.fps
         };
+        let go = Arc::new(AtomicBool::new(false));
+        let (sound, heard) = if playing && part.clip.media.has_audio && self.speaker.available() {
+            let (thread, heard) = self.stream_sound(&part, (time, speed), &go, &cancel);
+            (Some(thread), Some(heard))
+        } else {
+            (None, None)
+        };
+        let started = Arc::clone(&go);
         let thread = thread::spawn(move || {
             let mut began = None;
             let mut count = 0.0;
@@ -216,6 +303,17 @@ impl Player {
                 |pixels| {
                     let at = if playing { time + count / rate } else { time };
                     if playing {
+                        if began.is_none() {
+                            // The sound starts with the picture, once it has something.
+                            let limit = Instant::now() + SOUND_WAIT;
+                            while heard.as_ref().is_some_and(|h| !h.load(Ordering::Acquire))
+                                && Instant::now() < limit
+                                && !token.is_cancelled()
+                            {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            started.store(true, Ordering::Release);
+                        }
                         // Timed from the first frame: starting ffmpeg does not count.
                         let began = *began.get_or_insert_with(Instant::now);
                         let due = began + Duration::from_secs_f64(count / rate / speed);
@@ -228,8 +326,11 @@ impl Player {
                         }
                     }
                     count += 1.0;
-                    *slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some((at, pixels.to_vec()));
+                    let mut copy =
+                        std::mem::take(&mut *spare.lock().unwrap_or_else(PoisonError::into_inner));
+                    copy.clear();
+                    copy.extend_from_slice(pixels);
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, copy));
                     wake();
                 },
             );
@@ -240,7 +341,45 @@ impl Player {
             playing,
             cancel,
             thread: Some(thread),
+            sound,
         });
+    }
+
+    /// Decodes the sound of `part` from `time` on a thread, to the speaker. The
+    /// flag tells when the first of it is there, or that there will be none.
+    fn stream_sound(
+        &self,
+        part: &Part,
+        (time, speed): (f64, f64),
+        go: &Arc<AtomicBool>,
+        cancel: &CancelToken,
+    ) -> (JoinHandle<()>, Arc<AtomicBool>) {
+        let (send, chunks) = sync_channel::<Vec<f32>>(QUEUE);
+        self.speaker.play(chunks, go, cancel);
+        let heard = Arc::new(AtomicBool::new(false));
+        let (tools, clip, end) = (self.tools.clone(), part.clip.clone(), part.end);
+        let (token, flag) = (cancel.clone(), Arc::clone(&heard));
+        let thread = thread::spawn(move || {
+            // A sound that cannot be decoded is only a silent clip.
+            let _ = preview::audio(&tools, &clip, (time, end), speed, &token, |samples| {
+                let mut chunk = samples.to_vec();
+                loop {
+                    match send.try_send(chunk) {
+                        Ok(()) => {
+                            flag.store(true, Ordering::Release);
+                            return;
+                        }
+                        Err(TrySendError::Full(back)) if !token.is_cancelled() => {
+                            chunk = back;
+                            thread::sleep(NAP);
+                        }
+                        Err(_) => return,
+                    }
+                }
+            });
+            flag.store(true, Ordering::Release);
+        });
+        (thread, heard)
     }
 
     /// Takes in what was decoded. To call before drawing.
@@ -258,6 +397,7 @@ impl Player {
             }
             let (width, height) = preview::size(&self.current().clip.media, self.quality);
             let image = ColorImage::from_rgb([width as usize, height as usize], &pixels);
+            *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = pixels;
             match &mut self.texture {
                 Some(texture) => texture.set(image, TextureOptions::LINEAR),
                 None => {
@@ -330,7 +470,7 @@ mod tests {
         let ctx = Context::default();
         let wake: Wake = Arc::new(|| {});
         let parts = vec![part(0.2, 0.5), part(1.0, 1.3)];
-        let mut player = Player::new(tools, wake, parts, preview::SMALL).unwrap();
+        let mut player = Player::new(tools, wake, parts, preview::SMALL, Speaker::mute()).unwrap();
         wait(&mut player, &ctx, |p| p.worker.is_none());
         assert!(player.texture.is_some() && player.error.is_none());
         // Far past the end: the last frame, which exists.
@@ -366,5 +506,16 @@ mod tests {
         let stopping = Instant::now();
         player.pause();
         assert!(stopping.elapsed() < Duration::from_millis(500));
+
+        // Holes are skipped: playing begins in a passage.
+        player.pause();
+        player.parts = vec![part(0.2, 0.5), part(1.0, 1.3)];
+        player.part = 0;
+        assert_eq!(player.locate(0.3), 0.3);
+        assert_eq!((player.locate(0.7), player.part), (1.0, 1));
+        assert_eq!((player.locate(1.2), player.part), (1.2, 1));
+        // After the last passage: back to the first.
+        assert_eq!((player.locate(1.8), player.part), (0.2, 0));
+        assert_eq!((player.locate(0.0), player.part), (0.2, 0));
     }
 }

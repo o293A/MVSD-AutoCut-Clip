@@ -46,6 +46,7 @@ pub fn open_clip(tools: &Tools, path: &Path) -> Result<ClipInfo> {
         path: path.to_path_buf(),
         media,
         created,
+        volume: 1.0,
     })
 }
 
@@ -138,6 +139,7 @@ mod tests {
                 has_audio: false,
             },
             created: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+            volume: 1.0,
         };
         let sorted = |order| {
             let mut clips = [clip("c", 1), clip("B", 2), clip("a", 2)];

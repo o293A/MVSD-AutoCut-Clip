@@ -40,11 +40,14 @@
 | Choix des clips | Tirage au hasard à chaque analyse ; ordre de passage = ordre du tirage. Le réglage `order` ne s'applique pas à la fenêtre. | Demandé. |
 | Réservation du numéro | Enregistré avant l'export, sous verrou, rendu si l'export échoue. Remplace « dès que la vidéo existe ». | Un arrêt brutal laisse un trou au lieu de bloquer. |
 | Formats ouverts | `-format_whitelist mov,matroska,avi` sur tout fichier de l'utilisateur. | Une liste de lecture déguisée en vidéo était acceptée. |
-| Son de l'aperçu | Aucun, `rodio` non ajouté. | Bonus optionnel du cahier des charges. |
 | Image de l'aperçu | Un `ffmpeg` par lecture ou par image fixe, 960x540 et 30 images/s au plus. | Réutilise le code des processus, sans bibliothèque vidéo. |
 | Nom des corrections | `clip.mp4.autocut.json`, extension comprise. | `a.mp4` et `a.mov` ne se confondent pas. |
 | Passages à la main | Ils remplacent ceux calculés ; un kill ajouté hors d'eux crée le sien. | Les ajustements ne sont pas perdus quand on corrige un kill. |
 | Corrections et tirage | Une correction recalcule le montage avec le même tirage. | Le montage ne se mélange pas à chaque clic. |
 | Coupure | Deux passages qui se touchent, exportés comme un seul. | Couper sans rogner ne change pas la vidéo. |
-| Plein écran | Aperçu muet, 1920x1080 et 60 images/s au plus, sans fichier intermédiaire. | Voir le montage sans l'exporter ; le son demanderait une bibliothèque audio. |
+| Plein écran | 1920x1080 et 60 images/s au plus, sans fichier intermédiaire. | Voir le montage sans l'exporter. |
+| Durée stricte | Clips entiers pris au hasard, un clip qui ne tient plus est sauté et le suivant essayé ; marge de 0,05 s par passage et 0,15 s au total. | Les images de sortie arrondissent chaque passage : 12 passages ont fait +0,12 s en mesure. |
+| Son de l'aperçu | Un second ffmpeg décode le son en flottants stéréo 48 kHz, envoyé à la carte par `rodio` (lecture seule, sans décodeurs). L'image attend le premier son et celui-ci saute ~60 ms de latence. | Même filtre `volume` que l'export, vitesse par `atempo` ; pas de fichier intermédiaire. |
+| Volume d'un clip | Dans `*.autocut.json`, de 0 à 2, défait avec les autres corrections. | Il suit le clip dans son dossier ; la ligne de commande le prend aussi. |
+| Volume de l'application | Un simple niveau appliqué à la lecture, enregistré dans `window.txt`. | Travailler au calme sans toucher aux clips ni à l'export. |
 

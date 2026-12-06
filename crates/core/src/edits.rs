@@ -17,6 +17,8 @@ const MAX_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 1000;
 /// Kills closer than this, in seconds, are one.
 const SAME_KILL: f64 = 0.05;
+/// Loudest a clip may be made, as a multiple of its recorded sound.
+pub const MAX_VOLUME: f64 = 2.0;
 
 /// A passage set by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -34,12 +36,30 @@ pub struct Edits {
     pub kills: Option<Vec<f64>>,
     /// Sorted and disjoint.
     pub cuts: Option<Vec<Cut>>,
+    /// Volume of the sound of the clip, from 0 to `MAX_VOLUME`; `None` is as recorded.
+    pub volume: Option<f64>,
 }
 
 impl Edits {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.kills.is_none() && self.cuts.is_none()
+        self.kills.is_none() && self.cuts.is_none() && self.volume.is_none()
+    }
+
+    /// The volume in force, 1.0 being the sound as recorded.
+    #[must_use]
+    pub fn volume(&self) -> f64 {
+        self.volume.unwrap_or(1.0)
+    }
+
+    /// Sets the volume, to the nearest percent within bounds.
+    pub fn set_volume(&mut self, volume: f64) {
+        let volume = if volume.is_finite() {
+            (volume.clamp(0.0, MAX_VOLUME) * 100.0).round() / 100.0
+        } else {
+            1.0
+        };
+        self.volume = ((volume - 1.0).abs() > 1e-9).then_some(volume);
     }
 
     /// The kills in force, given those `detected`.
@@ -162,7 +182,9 @@ impl Edits {
         let time = |t: f64| t.is_finite() && t >= 0.0;
         let kills = self.kills.as_deref().unwrap_or_default();
         let cuts = self.cuts.as_deref().unwrap_or_default();
-        kills.len() <= MAX_ENTRIES
+        self.volume
+            .is_none_or(|v| v.is_finite() && (0.0..=MAX_VOLUME).contains(&v))
+            && kills.len() <= MAX_ENTRIES
             && cuts.len() <= MAX_ENTRIES
             && kills.iter().all(|&k| time(k))
             && cuts.iter().all(|c| time(c.start) && c.end > c.start)
@@ -268,13 +290,29 @@ mod tests {
     }
 
     #[test]
+    fn volume_is_kept_within_bounds_and_one_means_nothing() {
+        let mut edits = Edits::default();
+        edits.set_volume(0.456);
+        assert_eq!(edits.volume, Some(0.46));
+        edits.set_volume(9.0);
+        assert_eq!(edits.volume(), MAX_VOLUME);
+        edits.set_volume(f64::NAN);
+        assert!(edits.is_empty() && edits.volume() == 1.0);
+        edits.set_volume(1.004);
+        assert!(edits.is_empty());
+        edits.set_volume(0.0);
+        assert!(!edits.is_empty() && edits.volume() == 0.0);
+    }
+
+    #[test]
     fn saved_next_to_the_clip_and_a_damaged_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("l'été.mp4");
         assert_eq!(Edits::load(&clip).unwrap(), Edits::default());
         let edits = Edits {
             kills: Some(vec![1.5]),
-            cuts: None,
+            volume: Some(0.5),
+            ..Edits::default()
         };
         edits.save(&clip).unwrap();
         assert!(dir.path().join("l'été.mp4.autocut.json").exists());
@@ -284,6 +322,8 @@ mod tests {
         for bad in [
             "{",
             r#"{"kills":[-1]}"#,
+            r#"{"volume":3.5}"#,
+            r#"{"volume":-1}"#,
             r#"{"other":1}"#,
             r#"{"cuts":[{"start":2,"end":1,"enabled":true}]}"#,
             r#"{"cuts":[{"start":0,"end":5,"enabled":true},{"start":4,"end":6,"enabled":true}]}"#,

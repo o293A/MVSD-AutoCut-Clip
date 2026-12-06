@@ -1,8 +1,8 @@
 //! Cards, pill buttons and drawn icons.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::theme::{AREA_RADIUS, CARD_RADIUS, Palette, bold, font};
@@ -40,6 +40,8 @@ pub enum Icon {
     Sun,
     Moon,
     Scissors,
+    Speaker,
+    Muted,
 }
 
 fn draw_icon(
@@ -92,6 +94,27 @@ fn draw_icon(
                     ring + vec2(r * 0.3, -side * r * 0.2),
                     vec2(r, -side * r * 0.65),
                 );
+            }
+        }
+        Icon::Speaker | Icon::Muted => {
+            let body = [
+                (-1.0, -0.35),
+                (-0.4, -0.35),
+                (0.1, -0.8),
+                (0.1, 0.8),
+                (-0.4, 0.35),
+                (-1.0, 0.35),
+            ]
+            .map(|(x, y)| center + vec2(x * r, y * r));
+            painter.add(Shape::closed_line(body.to_vec(), stroke));
+            if icon == Icon::Speaker {
+                line(vec2(0.45 * r, -0.4 * r), vec2(0.6 * r, 0.0));
+                line(vec2(0.6 * r, 0.0), vec2(0.45 * r, 0.4 * r));
+                line(vec2(0.7 * r, -0.8 * r), vec2(1.0 * r, 0.0));
+                line(vec2(1.0 * r, 0.0), vec2(0.7 * r, 0.8 * r));
+            } else {
+                line(vec2(0.4 * r, -0.4 * r), vec2(r, 0.4 * r));
+                line(vec2(0.4 * r, 0.4 * r), vec2(r, -0.4 * r));
             }
         }
         Icon::Moon => {
@@ -207,4 +230,80 @@ fn shape(
         StrokeKind::Inside,
     );
     (drawn, ink, response)
+}
+
+/// What a slider is doing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Slide {
+    Idle,
+    /// Being dragged: the value under the pointer.
+    Moving(f64),
+    /// Let go, or clicked: the value chosen.
+    Done(f64),
+}
+
+/// A slider across `rect`, from 0 to `max`, showing `value`.
+pub fn slider(
+    ui: &Ui,
+    rect: Rect,
+    id: &str,
+    (value, max): (f64, f64),
+    enabled: bool,
+    p: &Palette,
+) -> Slide {
+    const KNOB: f32 = 7.0;
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, ui.scope_id().with(id), sense);
+    let (low, high) = (rect.min.x + KNOB, rect.max.x - KNOB);
+    // From 0 to 1.
+    #[allow(clippy::cast_possible_truncation)]
+    let share = (value / max).clamp(0.0, 1.0) as f32;
+    let at = low + share * (high - low);
+    let centre = rect.center().y;
+    let track = Rect::from_x_y_ranges(low..=high, (centre - 2.0)..=(centre + 2.0));
+    let (track_ink, fill) = if enabled {
+        (p.outline, p.accent)
+    } else {
+        (p.line, p.pale)
+    };
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(2), track_ink);
+    let filled = Rect::from_x_y_ranges(low..=at, track.y_range());
+    ui.painter()
+        .rect_filled(filled, CornerRadius::same(2), fill);
+    let hot = enabled && (response.hovered() || response.dragged());
+    ui.painter().circle(
+        pos2(at, centre),
+        KNOB - 1.0,
+        if hot { p.accent_hover } else { fill },
+        Stroke::new(1.0, p.outline),
+    );
+    if !enabled {
+        return Slide::Idle;
+    }
+    let pick = || {
+        let x = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            .map_or(at, |pos| pos.x);
+        let share = f64::from((x - low) / (high - low).max(1.0)).clamp(0.0, 1.0);
+        // Whole percents, and a notch at the level as recorded.
+        let value = (share * max * 100.0).round() / 100.0;
+        if (value - 1.0).abs() < 0.03 {
+            1.0
+        } else {
+            value
+        }
+    };
+    if response.drag_stopped() || response.clicked() {
+        Slide::Done(pick())
+    } else if response.dragged() {
+        Slide::Moving(pick())
+    } else {
+        Slide::Idle
+    }
 }

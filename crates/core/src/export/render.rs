@@ -143,9 +143,14 @@ pub fn piece_command(
     if frame.audio {
         let source = if silence { "1:a:0" } else { "0:a:0" };
         // Exactly as long as the video, with short fades against clicks.
+        // Silence needs no gain.
+        let gain = clip
+            .volume_filter()
+            .filter(|_| !silence)
+            .map_or_else(String::new, |filter| format!("{filter},"));
         let audio_graph = format!(
             ";[{source}]aresample={SAMPLE_RATE},apad,atrim=end={length},asetpts=PTS-STARTPTS,\
-             afade=t=in:d={FADE},afade=t=out:st={}:d={FADE}[a]",
+             {gain}afade=t=in:d={FADE},afade=t=out:st={}:d={FADE}[a]",
             (length - FADE).max(0.0)
         );
         graph.push_str(&audio_graph);
@@ -211,6 +216,7 @@ mod tests {
                 has_audio,
             },
             created: SystemTime::UNIX_EPOCH,
+            volume: 1.0,
         }
     }
 

@@ -13,6 +13,7 @@ workspace = true
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 mvsd-autocut-core.workspace = true
 rfd = "0.18"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

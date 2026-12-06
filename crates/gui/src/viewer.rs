@@ -1,24 +1,26 @@
 //! The player card: the video, the detection timeline and the corrections.
 
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, CursorIcon, Key, Modifiers, Painter, PointerButton,
-    Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, ViewportBuilder, ViewportId,
-    pos2, vec2,
+    Align2, Color32, Context, CornerRadius, CursorIcon, Event, Key, Modifiers, Painter,
+    PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui,
+    ViewportBuilder, ViewportId, pos2, vec2,
 };
-use mvsd_autocut_core::edits::{Cut, Edits};
+use mvsd_autocut_core::edits::{Cut, Edits, MAX_VOLUME};
 use mvsd_autocut_core::ffmpeg::Tools;
 use mvsd_autocut_core::model::ScoreCurve;
 use mvsd_autocut_core::params::DetectParams;
 use mvsd_autocut_core::preview;
 
+use crate::audio::Speaker;
+use crate::audio_window::Volumes;
 use crate::player::{Part, Player};
 use crate::session::{Session, Wake};
 use crate::theme::{Palette, font};
-use crate::widgets::{Icon, area, card, icon_pill, pill};
+use crate::widgets::{Icon, Slide, area, card, icon_pill, pill, slider};
 
 const RED: Color32 = Color32::from_rgb(255, 77, 94);
 const GREEN: Color32 = Color32::from_rgb(61, 190, 122);
-const TIMELINE: f32 = 104.0;
+const TIMELINE: f32 = 92.0;
 /// How close to an edge or a marker the pointer must be, in points.
 const REACH: f32 = 7.0;
 /// How close to a kill the playhead must be to remove it, in seconds.
@@ -50,16 +52,34 @@ enum Action {
     TogglePassage(usize),
     SetPassages(Vec<Cut>),
     Split(f64),
+    /// The clip on screen gets this volume.
+    Volume(f64),
+    /// Only the green passages of the clip, or the whole clip again.
+    Green,
     Reset,
     Undo,
     Redo,
 }
 
-#[derive(Default)]
+// Independent switches of a window, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Viewer {
+    speaker: Speaker,
+    /// Level of the application, from 0 to 1: what is heard while working. It
+    /// changes neither the clips nor the exported video.
+    pub volume: f32,
+    pub muted: bool,
+    /// The level of the application was changed and is to be kept.
+    pub settled: bool,
+    /// Volume of the clip on screen while its slider is being dragged.
+    sliding: Option<f64>,
+    /// The window with the sound of every clip of the montage.
+    volumes: Option<Volumes>,
     player: Option<Player>,
     /// Playing the planned montage rather than one clip.
     montage: bool,
+    /// Playing only the passages kept of the clip.
+    green: bool,
     drag: Option<Drag>,
     /// The montage on the whole screen.
     full: Option<Player>,
@@ -67,9 +87,33 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    pub fn new(speaker: Speaker, volume: f32, muted: bool) -> Self {
+        Self {
+            speaker,
+            volume,
+            muted,
+            settled: false,
+            sliding: None,
+            volumes: None,
+            player: None,
+            montage: false,
+            green: false,
+            drag: None,
+            full: None,
+            error: None,
+        }
+    }
+
     /// Lets go of the video files.
     pub fn close(&mut self) {
-        *self = Self::default();
+        self.player = None;
+        self.montage = false;
+        self.green = false;
+        self.drag = None;
+        self.full = None;
+        self.error = None;
+        self.sliding = None;
+        self.volumes = None;
     }
 
     /// The clip on screen.
@@ -81,16 +125,54 @@ impl Viewer {
         let Some(clip) = session.scan.as_ref().and_then(|s| s.clips.get(index)) else {
             return;
         };
-        let part = Part {
-            index,
-            clip: clip.clone(),
-            start: 0.0,
-            end: clip.media.duration,
+        let mut parts = if self.green {
+            green_parts(session, index)
+        } else {
+            Vec::new()
         };
-        self.open(vec![part], false, wake);
+        // Nothing kept: the whole clip, as before.
+        self.green = !parts.is_empty();
+        if parts.is_empty() {
+            parts.push(Part {
+                index,
+                clip: clip.clone(),
+                start: 0.0,
+                end: clip.media.duration,
+            });
+        }
+        self.open(parts, false, wake);
+    }
+
+    /// Switches between the whole clip and only its green passages, which then play.
+    fn toggle_green(&mut self, session: &Session, wake: &Wake) {
+        let Some(index) = self.selected() else { return };
+        if self.montage || session.working().is_some() {
+            return;
+        }
+        let (time, playing) = self
+            .player
+            .as_ref()
+            .map_or((0.0, false), |p| (p.time(), p.playing()));
+        if self.green {
+            self.green = false;
+            self.open_clip(session, index, wake);
+            if let Some(player) = &mut self.player {
+                player.seek(time);
+                if playing {
+                    player.toggle();
+                }
+            }
+        } else if !green_parts(session, index).is_empty() {
+            self.green = true;
+            self.open_clip(session, index, wake);
+            if let Some(player) = &mut self.player {
+                player.toggle();
+            }
+        }
     }
 
     fn open_montage(&mut self, session: &Session, wake: &Wake) {
+        self.green = false;
         self.open(montage_parts(session), true, wake);
         if let Some(player) = &mut self.player {
             player.toggle();
@@ -105,7 +187,13 @@ impl Viewer {
         match Tools::locate(None) {
             Ok(tools) => {
                 let parts = montage_parts(session);
-                self.full = Player::new(tools, wake.clone(), parts, preview::FULL);
+                self.full = Player::new(
+                    tools,
+                    wake.clone(),
+                    parts,
+                    preview::FULL,
+                    self.speaker.clone(),
+                );
                 if let Some(player) = &mut self.full {
                     player.toggle();
                 }
@@ -117,6 +205,8 @@ impl Viewer {
     /// The window of the whole screen; a double click or Escape closes it.
     fn full_screen(&mut self, ctx: &Context) {
         let Some(player) = &mut self.full else { return };
+        let (volume, muted, settled) = (&mut self.volume, &mut self.muted, &mut self.settled);
+        let speaker = &self.speaker;
         let window = ViewportBuilder::default()
             .with_title("MVSD AutoCut : montage")
             .with_fullscreen(true);
@@ -134,9 +224,22 @@ impl Viewer {
                 video(ui, rect, texture);
             }
             let response = ui.interact(rect, ui.scope_id().with("full"), Sense::click());
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+            if tapped(ui.ctx(), Key::Space) {
                 player.toggle();
             }
+            // Up, Down and M change what is heard, as in the window.
+            let louder = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
+            let quieter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
+            if louder || quieter {
+                *volume = (*volume + if louder { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
+                *muted = false;
+                *settled = true;
+            }
+            if tapped(ui.ctx(), Key::M) {
+                *muted = !*muted;
+                *settled = true;
+            }
+            speaker.set(*volume, *muted);
             let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             let closed = ui.input(|i| i.viewport().close_requested());
             response.double_clicked() || escape || closed
@@ -148,10 +251,19 @@ impl Viewer {
     }
 
     fn open(&mut self, parts: Vec<Part>, montage: bool, wake: &Wake) {
+        let (green, volumes) = (self.green, self.volumes.take());
         self.close();
+        self.green = green && !montage;
+        self.volumes = volumes;
         match Tools::locate(None) {
             Ok(tools) => {
-                self.player = Player::new(tools, wake.clone(), parts, preview::SMALL);
+                self.player = Player::new(
+                    tools,
+                    wake.clone(),
+                    parts,
+                    preview::SMALL,
+                    self.speaker.clone(),
+                );
                 self.montage = montage;
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -172,10 +284,11 @@ impl Viewer {
         if let Some(player) = &mut self.player {
             player.poll(ui.ctx());
         }
+        self.speaker.set(self.volume, self.muted);
         let title = if self.montage {
-            "Lecteur : montage (sans le son)"
+            "Lecteur : montage"
         } else {
-            "Lecteur (sans le son)"
+            "Lecteur"
         };
         let inner = card(ui, rect, title, p);
         let ready = session.scan.as_ref().is_some_and(|s| s.duration() > 0.0)
@@ -184,7 +297,7 @@ impl Viewer {
         if pill(ui, &mut corner, "Montage en plein écran", false, ready, p) {
             self.open_full(session, wake);
         }
-        let rows = 28.0 + 8.0 + TIMELINE + 8.0 + 28.0 + 8.0;
+        let rows = 28.0 + 8.0 + TIMELINE + 8.0 + 28.0 + 8.0 + 28.0 + 8.0;
         let video = Rect::from_min_max(inner.min, pos2(inner.max.x, inner.max.y - rows));
         let transport = Rect::from_min_size(
             pos2(inner.min.x, video.max.y + 8.0),
@@ -198,6 +311,10 @@ impl Viewer {
             pos2(inner.min.x, timeline.max.y + 8.0),
             vec2(inner.width(), 28.0),
         );
+        let sound = Rect::from_min_size(
+            pos2(inner.min.x, corrections.max.y + 8.0),
+            vec2(inner.width(), 28.0),
+        );
         area(ui, video, p);
         area(ui, timeline, p);
         self.picture(ui, video, session, p);
@@ -206,11 +323,175 @@ impl Viewer {
         let typed = self.keys(ui, session);
         let moused = self.timeline(ui, timeline, session, p);
         let clicked = self.corrections(ui, corrections, session, p);
-        let action = typed.or(moused).or(clicked);
+        let heard = self.sound_row(ui, sound, session, p);
+        let action = typed.or(moused).or(clicked).or(heard);
         if let Some(action) = action {
             self.apply(action, session, wake);
         }
+        if let Some(window) = &mut self.volumes {
+            let outcome = window.show(ui.ctx(), session, p);
+            if !outcome.open {
+                self.volumes = None;
+            }
+            if !outcome.changes.is_empty() {
+                self.set_volumes(&outcome.changes, session);
+            }
+        }
         self.full_screen(ui.ctx());
+    }
+
+    /// The sound of the clip on screen, then that of the application.
+    fn sound_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        session: &Session,
+        p: &Palette,
+    ) -> Option<Action> {
+        let action = self.clip_sound(ui, rect, session.working().is_none(), p);
+        self.app_sound(ui, rect, session, p);
+        action
+    }
+
+    /// The volume of the clip on screen: a mute button, a slider and its level.
+    fn clip_sound(&mut self, ui: &mut Ui, rect: Rect, idle: bool, p: &Palette) -> Option<Action> {
+        let mut action = None;
+        let clip = self.player.as_ref().map(Player::volume);
+        let painter = ui.painter().with_clip_rect(rect);
+        let left = rect.min.x;
+        painter.text(
+            pos2(left + 4.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "Son du clip",
+            font(12.5),
+            p.text,
+        );
+        let shown = self.sliding.or(clip).unwrap_or(1.0);
+        let mut mute = pos2(left + 84.0 + 40.0, rect.min.y);
+        let (icon, hint) = if shown <= 0.0 {
+            (Icon::Muted, "Rétablir le son de ce clip")
+        } else {
+            (Icon::Speaker, "Couper le son de ce clip")
+        };
+        if icon_pill(ui, &mut mute, icon, hint, idle && clip.is_some(), p) {
+            action = Some(Action::Volume(if shown <= 0.0 { 1.0 } else { 0.0 }));
+        }
+        let track = Rect::from_min_size(pos2(left + 134.0, rect.min.y), vec2(170.0, 28.0));
+        match slider(
+            ui,
+            track,
+            "clip-volume",
+            (shown, MAX_VOLUME),
+            idle && clip.is_some(),
+            p,
+        ) {
+            Slide::Moving(v) => self.sliding = Some(v),
+            Slide::Done(v) => {
+                self.sliding = None;
+                action = Some(Action::Volume(v));
+            }
+            Slide::Idle => {}
+        }
+        let label = if shown <= 0.0 {
+            "muet".to_owned()
+        } else {
+            format!("{:.0} %", shown * 100.0)
+        };
+        painter.text(
+            pos2(track.max.x + 8.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font(12.5),
+            p.text,
+        );
+        action
+    }
+
+    /// The window of the clips, and the level of the application.
+    fn app_sound(&mut self, ui: &mut Ui, rect: Rect, session: &Session, p: &Palette) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let mut at = pos2(rect.max.x, rect.min.y);
+        let planned = session.scan.as_ref().is_some_and(|s| s.duration() > 0.0);
+        if pill(ui, &mut at, "Audio du montage", false, planned, p) {
+            self.volumes = if self.volumes.is_some() {
+                None
+            } else {
+                Some(Volumes::new())
+            };
+        }
+        let (icon, hint) = if self.muted {
+            (Icon::Muted, "Rétablir le son de l'application")
+        } else {
+            (
+                Icon::Speaker,
+                "Couper le son de l'application : les clips ne changent pas",
+            )
+        };
+        if icon_pill(ui, &mut at, icon, hint, self.speaker.available(), p) {
+            self.muted = !self.muted;
+            self.settled = true;
+        }
+        let track = Rect::from_min_size(pos2(at.x - 110.0, rect.min.y), vec2(110.0, 28.0));
+        let level = if self.muted {
+            0.0
+        } else {
+            f64::from(self.volume)
+        };
+        let moved = slider(
+            ui,
+            track,
+            "app-volume",
+            (level, 1.0),
+            self.speaker.available(),
+            p,
+        );
+        if let Slide::Moving(v) | Slide::Done(v) = moved {
+            // A float from 0 to 1.
+            #[allow(clippy::cast_possible_truncation)]
+            let v = v as f32;
+            self.volume = v;
+            self.muted = false;
+            self.settled = matches!(moved, Slide::Done(_));
+        }
+        painter.text(
+            pos2(track.min.x - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            if self.speaker.available() {
+                "Son de l'application"
+            } else {
+                "Aucune sortie audio"
+            },
+            font(12.5),
+            p.text,
+        );
+    }
+
+    /// Gives clips their volume as one step, and lets the players know.
+    fn set_volumes(&mut self, changes: &[(usize, f64)], session: &mut Session) {
+        let Some(scan) = &session.scan else { return };
+        let step = changes
+            .iter()
+            .filter_map(|&(index, volume)| {
+                let mut edits = scan.edits.get(index)?.clone();
+                edits.set_volume(volume);
+                Some((index, edits))
+            })
+            .collect();
+        if session.change_many(step) {
+            self.sync_volumes(session);
+        }
+    }
+
+    /// The players take in the volumes the session holds.
+    fn sync_volumes(&mut self, session: &Session) {
+        let Some(scan) = &session.scan else { return };
+        let volume = |index: usize| scan.clips.get(index).map(|c| c.volume);
+        for player in [self.player.as_mut(), self.full.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            player.set_volumes(volume);
+        }
     }
 
     fn picture(&self, ui: &Ui, rect: Rect, session: &Session, p: &Palette) {
@@ -253,6 +534,20 @@ impl Viewer {
                 _ => self.open_montage(session, wake),
             }
         }
+        let kept = self
+            .selected()
+            .is_some_and(|i| !green_parts(session, i).is_empty());
+        let label = "Vert seul (Tab)";
+        if pill(
+            ui,
+            &mut at,
+            label,
+            self.green,
+            ready && !self.montage && (kept || self.green),
+            p,
+        ) {
+            self.toggle_green(session, wake);
+        }
         let Some(player) = &mut self.player else {
             return;
         };
@@ -290,6 +585,10 @@ impl Viewer {
     }
 
     fn keys(&mut self, ui: &Ui, session: &Session) -> Option<Action> {
+        // A number being typed is not a command.
+        if ui.ctx().egui_wants_keyboard_input() {
+            return None;
+        }
         let pressed = |modifiers, key| ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::COMMAND, Key::Z) {
             return Some(Action::Undo);
@@ -314,7 +613,9 @@ impl Viewer {
             player.step(1.0);
         } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
             player.step(-1.0);
-        } else if pressed(Modifiers::NONE, Key::Space) {
+        } else if tapped(ui.ctx(), Key::Tab) {
+            return Some(Action::Green);
+        } else if tapped(ui.ctx(), Key::Space) {
             player.toggle();
         } else if pressed(Modifiers::NONE, Key::Delete) {
             return passage_at(&cuts, time).map(Action::TogglePassage);
@@ -507,7 +808,13 @@ impl Viewer {
     }
 
     fn apply(&mut self, action: Action, session: &mut Session, wake: &Wake) {
+        if matches!(action, Action::Green) {
+            self.toggle_green(session, wake);
+            return;
+        }
         let before = self.player.as_ref().map(|p| (p.current().index, p.time()));
+        // A volume is heard at once: the picture stays where it is.
+        let volume_only = matches!(action, Action::Volume(_));
         let changed = match action {
             Action::Undo => session.undo(),
             Action::Redo => session.redo(),
@@ -539,15 +846,17 @@ impl Viewer {
                             edits.cuts = Some(parts);
                         }
                     }
+                    Action::Volume(volume) => edits.set_volume(volume),
                     Action::Reset => edits = Edits::default(),
-                    Action::Undo | Action::Redo => {}
+                    Action::Undo | Action::Redo | Action::Green => {}
                 }
                 session.change(index, edits).then_some(index)
             }
         };
         // The montage on screen is no longer the one planned: back to the clip.
         if let Some(index) = changed
-            && (self.montage || self.selected() != Some(index))
+            && !volume_only
+            && (self.montage || self.green || self.selected() != Some(index))
         {
             self.open_clip(session, index, wake);
             // Same clip as on screen: stay where the correction was made.
@@ -558,7 +867,49 @@ impl Viewer {
                 player.seek(time);
             }
         }
+        self.sync_volumes(session);
     }
+}
+
+/// Whether `key` was pressed, alone, and not merely held down: a key that
+/// repeats would start the player over and over.
+fn tapped(ctx: &Context, key: Key) -> bool {
+    ctx.input_mut(|i| {
+        let fresh = i.events.iter().any(|e| {
+            matches!(e, Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
+                if *k == key && modifiers.is_none())
+        });
+        // Taken in any case, so that a repeat does not reach anything else.
+        i.consume_key(Modifiers::NONE, key) && fresh
+    })
+}
+
+/// The passages kept of clip `index`, in order, those that touch made one.
+fn green_parts(session: &Session, index: usize) -> Vec<Part> {
+    let Some(scan) = &session.scan else {
+        return Vec::new();
+    };
+    let (Some(clip), Some(edits), Some(detected)) = (
+        scan.clips.get(index),
+        scan.edits.get(index),
+        scan.detected.get(index),
+    ) else {
+        return Vec::new();
+    };
+    let cuts = edits.passages(clip.media.duration, detected, &session.preset.cut);
+    let mut parts: Vec<Part> = Vec::new();
+    for cut in cuts.iter().filter(|c| c.enabled) {
+        match parts.last_mut() {
+            Some(last) if cut.start <= last.end + 1e-6 => last.end = last.end.max(cut.end),
+            _ => parts.push(Part {
+                index,
+                clip: clip.clone(),
+                start: cut.start,
+                end: cut.end,
+            }),
+        }
+    }
+    parts
 }
 
 /// The passages of the planned montage, in playing order.

@@ -52,7 +52,12 @@ Pour les clips de MVSD (Roblox) : l'application repère les kills, coupe les tem
 ### Contrôle total
 
 - Lecteur intégré : lecture, image par image, vitesses 0,5x, 1x et 2x.
-- Montage complet **en plein écran** avant de l'exporter.
+- Montage complet **en plein écran** avant de l'exporter, avec le son.
+- **Durée du montage** : bouton « Durée » en haut. Saisie en heures, minutes et secondes, en minutes seulement ou en secondes seulement, et au choix « strictement inférieur ou égal » (le fichier ne dépasse jamais, par exemple 1 min pour TikTok) ou « à peu près » (le dernier clip peut dépasser). Le choix est retenu.
+- **Mode « Vert seul »** (bouton ou Tab) : joue le clip en ne gardant que les passages verts, les trous sont sautés comme dans le montage ; Tab revient au clip entier.
+- **Son par clip** : baisser, monter (jusqu'à 200 %) ou couper le son de chaque clip, enregistré à côté du clip, entendu dans l'aperçu et dans la vidéo exportée.
+- **Fenêtre « Audio du montage »** : tous les clips du montage, sélection (clic, Ctrl+clic, Maj+clic, Ctrl+A), puis couper, −10 %, +10 %, 100 % ou un niveau pour toute la sélection.
+- **Son de l'application** : volume et muet pour travailler au calme ; il ne change ni le son des clips ni la vidéo exportée.
 - Timeline avec la courbe de détection, les kills et les passages gardés.
 - Ajout et retrait de kills, réglage des passages à la souris, **ciseaux** pour couper un passage en deux, désactivation d'un passage.
 - Défaire et refaire, corrections sauvegardées à côté de chaque clip.
@@ -108,7 +113,7 @@ Les règles à connaître :
 
 ## Le lecteur et les corrections
 
-La timeline montre la courbe de détection, les deux seuils (pointillés), les kills (rouge) et les passages gardés (vert). La lecture dans l'application est muette ; la vidéo exportée garde le son.
+La timeline montre la courbe de détection, les deux seuils (pointillés), les kills (rouge) et les passages gardés (vert). Le son est joué avec l'image, au volume réglé pour chaque clip ; la vidéo exportée a le même son.
 
 | Action | Souris ou bouton | Clavier |
 |---|---|---|
@@ -117,7 +122,10 @@ La timeline montre la courbe de détection, les deux seuils (pointillés), les k
 | Kill précédent, suivant | | Maj + ← → |
 | Changer la vitesse | « Vitesse » | |
 | Voir les passages enchaînés | « Voir le montage » | |
-| Montage entier en plein écran | « Montage en plein écran » ; double clic pour fermer | Espace : pause, Échap : fermer |
+| Montage entier en plein écran | « Montage en plein écran » ; double clic pour fermer | Espace : pause, Échap : fermer, ↑ ↓ : volume de l'application, M : muet |
+| Passages verts seuls | « Vert seul (Tab) » | Tab : entrer et sortir du mode |
+| Son d'un clip | Curseur et bouton haut-parleur sous la timeline | Ctrl+Z défait aussi un réglage de son |
+| Son de plusieurs clips | « Audio du montage » | Ctrl+A : tout, Maj+clic : de l'un à l'autre, Ctrl+clic : ajouter |
 | Se placer | clic ou glisser sur la timeline | |
 | Ajouter un kill | clic droit, ou « Ajouter un kill » | |
 | Retirer un kill | clic droit sur son trait, ou « Retirer le kill » | |
@@ -272,7 +280,7 @@ Les choix techniques sont dans [DECISIONS.md](DECISIONS.md), l'historique dans [
 ## Limites connues
 
 - La détection repose sur l'icône de kill du jeu : un changement de l'interface de MVSD peut la perturber.
-- L'aperçu dans l'application est muet.
+- Le son de l'aperçu est calé sur l'image à environ 60 ms près, sans mesure possible à l'oreille dans les tests : un léger décalage peut subsister selon la carte son. Avancer image par image ou chercher dans la timeline est muet.
 - Les réglages ne se changent pas encore dans la fenêtre.
 - L'encodeur NVIDIA (NVENC) de ffmpeg 9.1 demande un pilote 610.00 ou plus récent ; sinon l'encodage se fait sur le processeur (x264).
 - Le seuil bas (0,68) est proche des scores de l'icône affichée (au-dessus de 0,70). Si un kill est compté deux fois, le baisser.

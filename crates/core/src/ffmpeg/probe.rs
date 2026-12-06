@@ -98,11 +98,14 @@ fn parse(json: &str, path: &Path) -> Result<MediaInfo> {
         text.and_then(|t| t.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
     };
-    let duration = report
-        .format
-        .as_ref()
-        .and_then(|f| positive(f.duration.as_deref()))
-        .or_else(|| positive(video.duration.as_deref()))
+    // The picture decides: a sound that outlasts it has nothing to cut on.
+    let duration = positive(video.duration.as_deref())
+        .or_else(|| {
+            report
+                .format
+                .as_ref()
+                .and_then(|f| positive(f.duration.as_deref()))
+        })
         .ok_or_else(|| unusable("unknown duration"))?;
     // The average rate is the meaningful one for variable frame rate recordings.
     let fps = rate(video.avg_frame_rate.as_deref())
